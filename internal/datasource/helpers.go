@@ -14,12 +14,13 @@ import (
 	"github.com/launchdarkly/go-jsonstream/v3/jreader"
 )
 
-type httpStatusError struct {
+// HTTPStatusError is returned when a LaunchDarkly endpoint responds with a non-2xx status.
+type HTTPStatusError struct {
 	Message string
 	Code    int
 }
 
-func (e httpStatusError) Error() string {
+func (e HTTPStatusError) Error() string {
 	return e.Message
 }
 
@@ -131,20 +132,20 @@ func classifyAndLogTransportFailure(
 
 func checkForHTTPError(statusCode int, url string) error {
 	if statusCode == http.StatusUnauthorized {
-		return httpStatusError{
+		return HTTPStatusError{
 			Message: fmt.Sprintf("Authentication failed for URL: %s. If this persists, verify that your SDK key is correct.",
 				url),
 			Code: statusCode}
 	}
 
 	if statusCode == http.StatusNotFound {
-		return httpStatusError{
+		return HTTPStatusError{
 			Message: fmt.Sprintf("Resource not found when accessing URL: %s. Verify that this resource exists.", url),
 			Code:    statusCode}
 	}
 
 	if statusCode/100 != 2 {
-		return httpStatusError{
+		return HTTPStatusError{
 			Message: fmt.Sprintf("Unexpected response code: %d when accessing URL: %s", statusCode, url),
 			Code:    statusCode}
 	}
