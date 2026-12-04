@@ -86,7 +86,7 @@ func TestRequestorImplRequestAll(t *testing.T) {
 				data, cached, headers, err := r.Request()
 
 				require.Error(t, err)
-				_, ok := err.(malformedJSONError)
+				_, ok := err.(MalformedJSONError)
 				assert.True(t, ok)
 				assert.False(t, cached)
 				assert.Nil(t, data)
