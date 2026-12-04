@@ -116,7 +116,7 @@ func (pp *PollingProcessor) Start(closeWhenReady chan<- struct{}) {
 			case <-timer.C:
 				if err := pp.poll(); err != nil {
 					var class FailureClass
-					if hse, ok := err.(httpStatusError); ok {
+					if hse, ok := err.(HTTPStatusError); ok {
 						errorInfo := interfaces.DataSourceErrorInfo{
 							Kind:       interfaces.DataSourceErrorKindErrorResponse,
 							StatusCode: hse.Code,

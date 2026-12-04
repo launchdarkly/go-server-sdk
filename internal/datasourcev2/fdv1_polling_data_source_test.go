@@ -2,6 +2,7 @@ package datasourcev2
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -82,4 +83,34 @@ func TestFDv1PollingProcessorSynchronizerReportsMalformedBodyAsInvalidData(t *te
 		assert.Equal(t, interfaces.DataSourceErrorKindInvalidData, result.Error.Kind)
 		assert.False(t, result.UnexpectedFailure, "a malformed body is recoverable")
 	})
+}
+
+func TestFDv1PollingProcessorSynchronizerHandlesUnrecoverableErrors(t *testing.T) {
+	for _, statusCode := range []int{401, 403, 404, 405} {
+		t.Run(fmt.Sprintf("handles unrecoverable error %d", statusCode), func(t *testing.T) {
+			ds := mocks.NewMockDataSelector(subsystems.NoSelector())
+
+			handler, requestsCh := httphelpers.RecordingHandler(httphelpers.HandlerWithStatus(statusCode))
+			httphelpers.WithServer(handler, func(ts *httptest.Server) {
+				processor := NewFDv1PollingProcessor(
+					sharedtest.BasicClientContext(),
+					datasource.PollingConfig{
+						BaseURI:      ts.URL,
+						PollInterval: time.Minute * 30,
+					},
+				)
+				defer processor.Close()
+
+				resultChan := processor.Sync(ds)
+
+				<-requestsCh
+				result := <-resultChan
+
+				assert.Equal(t, interfaces.DataSourceStateInterrupted, result.State)
+				assert.True(t, result.UnexpectedFailure)
+				assert.Equal(t, interfaces.DataSourceErrorKindErrorResponse, result.Error.Kind)
+				assert.Equal(t, statusCode, result.Error.StatusCode)
+			})
+		})
+	}
 }

@@ -25,6 +25,10 @@ func (r *fdv1ToFDv2Requester) Request(
 		if mje, ok := err.(datasource.MalformedJSONError); ok {
 			err = malformedJSONError{innerError: mje.Err}
 		}
+		// Convert the FDv1 HTTP error to this package's HTTP error type.
+		if hse, ok := err.(datasource.HTTPStatusError); ok {
+			err = httpStatusError{Message: hse.Message, Code: hse.Code, Header: headers}
+		}
 		return nil, headers, err
 	}
 

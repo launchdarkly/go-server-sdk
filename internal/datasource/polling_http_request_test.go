@@ -53,7 +53,7 @@ func TestRequestorImplRequestAll(t *testing.T) {
 				data, cached, headers, err := r.Request()
 
 				assert.Error(t, err)
-				if he, ok := err.(httpStatusError); assert.True(t, ok) {
+				if he, ok := err.(HTTPStatusError); assert.True(t, ok) {
 					assert.Equal(t, 500, he.Code)
 				}
 				assert.False(t, cached)
