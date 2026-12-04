@@ -266,3 +266,29 @@ func TestSynchronizerListUnparkAllStaysOnFDv1AfterFallback(t *testing.T) {
 	assert.Equal(t, 2, list.currentIndex())
 	assert.Equal(t, 1, list.eligibleCount())
 }
+
+func TestSynchronizerListIsCurrentFDv1Fallback(t *testing.T) {
+	l := newSynchronizerList([]synchronizerBuilder{noopBuilder}, noopBuilder)
+	assert.False(t, l.isCurrentFDv1Fallback(), "no current slot")
+
+	l.next()
+	assert.False(t, l.isCurrentFDv1Fallback(), "an FDv2 slot is current")
+
+	l.fallBackToFDv1(time.Hour)
+	l.next()
+	assert.True(t, l.isCurrentFDv1Fallback())
+}
+
+func TestSynchronizerListExtendFDv1FallbackKeepsCurrentSlot(t *testing.T) {
+	l := newSynchronizerList([]synchronizerBuilder{noopBuilder}, noopBuilder)
+	l.fallBackToFDv1(time.Minute)
+	l.next()
+	before := l.fdv1FallbackUntil
+
+	l.extendFDv1Fallback(time.Hour)
+
+	assert.True(t, l.fdv1FallbackUntil.After(before))
+	assert.True(t, l.isCurrentFDv1Fallback())
+	assert.True(t, l.slots[0].excluded)
+	assert.False(t, l.slots[1].excluded)
+}

@@ -353,6 +353,110 @@ func TestPollingProcessorSynchronizerHandlesFallbackToFDv2(t *testing.T) {
 	})
 }
 
+// requireResult waits for the next result, so that a missing result fails the test instead of
+// blocking it.
+func requireResult(t *testing.T, resultChan <-chan subsystems.DataSynchronizerResult) subsystems.DataSynchronizerResult {
+	t.Helper()
+	select {
+	case result := <-resultChan:
+		return result
+	case <-time.After(time.Second):
+		require.FailNow(t, "timed out waiting for a result")
+		return subsystems.DataSynchronizerResult{}
+	}
+}
+
+// The FDv1 fallback synchronizer uses this loop. It must keep polling after a directive, so a
+// directive alone does not stop the loop.
+func TestPollingProcessorSynchronizerContinuesPollingAfterFallbackOnSuccessfulResponse(t *testing.T) {
+	ds := mocks.NewMockDataSelector(subsystems.NoSelector())
+	data := ldservicesv2.NewServerSDKData().Flags(alwaysTrueFlag).ToInitializerPayload(subsystems.NoSelector())
+
+	underlying := ldservices.ServerSidePollingV2ServiceHandler(data)
+	fallbackOnSuccess := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-LD-FD-Fallback", "true")
+		underlying.ServeHTTP(w, r)
+	})
+
+	httphelpers.WithServer(fallbackOnSuccess, func(ts *httptest.Server) {
+		processor := NewPollingProcessor(
+			sharedtest.BasicClientContext(),
+			datasource.PollingConfig{
+				BaseURI:      ts.URL,
+				PollInterval: time.Millisecond * 10,
+			},
+		)
+		defer processor.Close()
+
+		resultChan := processor.Sync(ds)
+
+		for i := 0; i < 2; i++ {
+			result := requireResult(t, resultChan)
+			assert.Equal(t, interfaces.DataSourceStateValid, result.State, "poll %d", i+1)
+			assert.True(t, result.FallbackToFDv1, "poll %d", i+1)
+			assert.False(t, result.UnexpectedFailure, "poll %d", i+1)
+		}
+	})
+}
+
+func TestPollingProcessorSynchronizerStopsAfterFallbackOnUnrecoverableError(t *testing.T) {
+	ds := mocks.NewMockDataSelector(subsystems.NoSelector())
+
+	header := http.Header{"X-LD-FD-Fallback": []string{"true"}}
+	handler, requestsCh := httphelpers.RecordingHandler(httphelpers.HandlerWithResponse(401, header, nil))
+	httphelpers.WithServer(handler, func(ts *httptest.Server) {
+		processor := NewPollingProcessor(
+			sharedtest.BasicClientContext(),
+			datasource.PollingConfig{
+				BaseURI:      ts.URL,
+				PollInterval: time.Millisecond * 10,
+			},
+		)
+		defer processor.Close()
+
+		resultChan := processor.Sync(ds)
+
+		<-requestsCh
+		result := requireResult(t, resultChan)
+		assert.True(t, result.FallbackToFDv1)
+		assert.True(t, result.UnexpectedFailure)
+		assert.Equal(t, 401, result.Error.StatusCode)
+
+		// The loop stops after an unexpected failure, so no more requests arrive.
+		select {
+		case <-requestsCh:
+			t.Fatal("the synchronizer polled again after an unrecoverable error")
+		case <-time.After(time.Millisecond * 200):
+		}
+	})
+}
+
+func TestPollingProcessorSynchronizerContinuesPollingAfterFallbackOnRecoverableError(t *testing.T) {
+	ds := mocks.NewMockDataSelector(subsystems.NoSelector())
+
+	header := http.Header{"X-LD-FD-Fallback": []string{"true"}}
+	handler, _ := httphelpers.RecordingHandler(httphelpers.HandlerWithResponse(500, header, nil))
+	httphelpers.WithServer(handler, func(ts *httptest.Server) {
+		processor := NewPollingProcessor(
+			sharedtest.BasicClientContext(),
+			datasource.PollingConfig{
+				BaseURI:      ts.URL,
+				PollInterval: time.Millisecond * 10,
+			},
+		)
+		defer processor.Close()
+
+		resultChan := processor.Sync(ds)
+
+		for i := 0; i < 2; i++ {
+			result := requireResult(t, resultChan)
+			assert.Equal(t, interfaces.DataSourceStateInterrupted, result.State, "poll %d", i+1)
+			assert.True(t, result.FallbackToFDv1, "poll %d", i+1)
+			assert.False(t, result.UnexpectedFailure, "poll %d", i+1)
+		}
+	})
+}
+
 func TestPollingProcessorInitializerHandlesFallbackOnSuccessfulResponse(t *testing.T) {
 	ds := mocks.NewMockDataSelector(subsystems.NoSelector())
 	data := ldservicesv2.NewServerSDKData().Flags(alwaysTrueFlag).ToInitializerPayload(subsystems.NewSelector("test-state", 1))

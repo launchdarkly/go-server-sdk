@@ -620,12 +620,30 @@ func (f *FDv2) consumeSynchronizerResults(
 				result.UnexpectedFailure = true
 			}
 
-			// FallbackToFDv1 may ride along on a Valid or Interrupted result too -- e.g. a
-			// successful response whose headers also requested the fallback. The Valid/
-			// Interrupted branches above already applied any ChangeSet and updated status;
-			// now hand control to the FDv1 fallback synchronizer.
+			// A directive to fall back to FDv1 can come with a Valid or Interrupted result. The
+			// branches above already applied any ChangeSet and updated the status.
 			if result.FallbackToFDv1 {
-				return syncFDv1, nil
+				if f.synchronizers.isCurrentFDv1Fallback() {
+					// The FDv1 fallback synchronizer is already running. Do not restart it.
+					// Refresh the fallback TTL instead.
+					ttl := jittered(f.defaultFDv1FallbackTTL)
+					f.synchronizers.extendFDv1Fallback(ttl)
+					f.loggers.Debugf("FDv1 fallback requested again, retrying the configured synchronizers in %s", ttl)
+					if !result.UnexpectedFailure {
+						continue
+					}
+					// An unexpected failure parks the FDv1 fallback synchronizer, as below.
+				} else {
+					// An unexpected failure parks the FDv2 synchronizer before the fallback starts.
+					// After a key change, do not hold the failure against the synchronizer.
+					// fallBackToFDv1 clears the current slot, so park the slot here.
+					if result.UnexpectedFailure && !keyChanged {
+						delay := f.synchronizers.parkCurrent()
+						f.loggers.Warnf("Synchronizer at index %d is backing off for %s after an unexpected error (%s)",
+							f.synchronizers.currentIndex(), delay, f.getStatus().LastError)
+					}
+					return syncFDv1, nil
+				}
 			}
 
 			// An unexpected failure moves the data system on at once, without a fallback condition.
