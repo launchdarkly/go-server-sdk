@@ -2,6 +2,15 @@
 
 All notable changes to the LaunchDarkly Go SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [7.23.2](https://github.com/launchdarkly/go-server-sdk/compare/v7.23.1...v7.23.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* Classify HTTP errors from the FDv1 fallback synchronizer ([#527](https://github.com/launchdarkly/go-server-sdk/issues/527)) ([c728f99](https://github.com/launchdarkly/go-server-sdk/commit/c728f99b283491f1343874b3e2bde69c70d9cd6a))
+* Report malformed FDv1 fallback responses as invalid data ([#529](https://github.com/launchdarkly/go-server-sdk/issues/529)) ([6e16308](https://github.com/launchdarkly/go-server-sdk/commit/6e1630850d760ff7b1864461010c20c875dab8e3))
+* Reset stream reconnect backoff after a long-lived connection drops ([#526](https://github.com/launchdarkly/go-server-sdk/issues/526)) ([188e8ac](https://github.com/launchdarkly/go-server-sdk/commit/188e8ac91b1bc3cb6aff5e53441b03a1ec6720a3))
+
 ## [7.23.1](https://github.com/launchdarkly/go-server-sdk/compare/v7.23.0...v7.23.1) (2026-11-23)
 
 
