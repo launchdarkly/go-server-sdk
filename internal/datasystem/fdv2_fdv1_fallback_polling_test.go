@@ -21,7 +21,8 @@ import (
 
 // The real FDv1 polling synchronizer runs as the FDv1 fallback against a server whose responses
 // also direct a fallback to FDv1. The data system must not restart the FDv1 fallback synchronizer
-// for each response. With a 30-second poll interval, one request is the only correct count.
+// for each response. With a 30-second poll interval, one request is the only correct count. A
+// 401 is not recoverable, so the data system must also park the FDv1 fallback synchronizer.
 func TestFDv2DoesNotRestartFDv1PollingFallbackWhenResponsesDirectFallback(t *testing.T) {
 	for _, status := range []int{200, 401} {
 		t.Run(fmt.Sprintf("status %d", status), func(t *testing.T) {
@@ -72,6 +73,14 @@ func TestFDv2DoesNotRestartFDv1PollingFallbackWhenResponsesDirectFallback(t *tes
 
 			assert.Equal(t, int64(1), atomic.LoadInt64(&requests))
 			primary.assertNoRun(t)
+
+			fdv1Slot := system.synchronizers.slots[len(system.synchronizers.slots)-1]
+			require.True(t, fdv1Slot.isFDv1Fallback)
+			if status == http.StatusUnauthorized {
+				assert.False(t, fdv1Slot.parkedUntil.IsZero(), "the FDv1 fallback synchronizer should be parked")
+			} else {
+				assert.True(t, fdv1Slot.parkedUntil.IsZero(), "the FDv1 fallback synchronizer should not be parked")
+			}
 		})
 	}
 }
