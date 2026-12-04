@@ -100,7 +100,7 @@ func TestPollingProcessorRecoverableErrors(t *testing.T) {
 	t.Run("malformed data", func(t *testing.T) {
 		testPollingProcessorRecoverableError(
 			t,
-			malformedJSONError{innerError: errors.New("sorry")},
+			MalformedJSONError{Err: errors.New("sorry")},
 			func(errorInfo interfaces.DataSourceErrorInfo) {
 				assert.Equal(t, string(interfaces.DataSourceErrorKindInvalidData), string(errorInfo.Kind))
 				assert.Contains(t, errorInfo.Message, "sorry")

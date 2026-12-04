@@ -62,3 +62,24 @@ func TestFDv1PollingProcessorSynchronizerReturnsDataWithNoSelector(t *testing.T)
 		assert.False(t, result.ChangeSet.Selector().IsDefined())
 	})
 }
+
+func TestFDv1PollingProcessorSynchronizerReportsMalformedBodyAsInvalidData(t *testing.T) {
+	ds := mocks.NewMockDataSelector(subsystems.NoSelector())
+
+	handler, _ := httphelpers.RecordingHandler(httphelpers.HandlerWithResponse(200, nil, []byte("not json")))
+	httphelpers.WithServer(handler, func(ts *httptest.Server) {
+		processor := NewFDv1PollingProcessor(
+			sharedtest.BasicClientContext(),
+			datasource.PollingConfig{
+				BaseURI:      ts.URL,
+				PollInterval: time.Minute * 30,
+			},
+		)
+		defer processor.Close()
+
+		result := <-processor.Sync(ds)
+		assert.Equal(t, interfaces.DataSourceStateInterrupted, result.State)
+		assert.Equal(t, interfaces.DataSourceErrorKindInvalidData, result.Error.Kind)
+		assert.False(t, result.UnexpectedFailure, "a malformed body is recoverable")
+	})
+}

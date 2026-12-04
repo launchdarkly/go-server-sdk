@@ -31,12 +31,16 @@ type PollingRequester struct {
 	deserializeOptions datakinds.DeserializeOptions
 }
 
-type malformedJSONError struct {
-	innerError error
+// MalformedJSONError reports that a polling response body is not valid JSON. The data source
+// reports this error with the INVALID_DATA error kind. This is for internal use only and should
+// not be relied upon by consumers.
+type MalformedJSONError struct {
+	// Err is the error from the JSON parser.
+	Err error
 }
 
-func (e malformedJSONError) Error() string {
-	return e.innerError.Error()
+func (e MalformedJSONError) Error() string {
+	return e.Err.Error()
 }
 
 // NewPollingRequester creates a new PollingRequester instance. This is for
@@ -99,7 +103,7 @@ func (r *PollingRequester) Request() ([]ldstoretypes.Collection, bool, http.Head
 	reader := jreader.NewReader(body)
 	data := parseAllStoreDataFromJSONReader(&reader, r.deserializeOptions)
 	if err := reader.Error(); err != nil {
-		return nil, false, headers, malformedJSONError{err}
+		return nil, false, headers, MalformedJSONError{err}
 	}
 	return data, cached, headers, nil
 }

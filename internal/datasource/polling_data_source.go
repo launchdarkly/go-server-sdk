@@ -136,7 +136,7 @@ func (pp *PollingProcessor) Start(closeWhenReady chan<- struct{}) {
 							Message: err.Error(),
 							Time:    time.Now(),
 						}
-						if _, ok := err.(malformedJSONError); ok {
+						if _, ok := err.(MalformedJSONError); ok {
 							errorInfo.Kind = interfaces.DataSourceErrorKindInvalidData
 						}
 						class = classifyAndLogTransportFailure(

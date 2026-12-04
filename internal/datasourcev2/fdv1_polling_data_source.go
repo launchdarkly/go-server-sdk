@@ -20,6 +20,11 @@ func (r *fdv1ToFDv2Requester) Request(
 ) (*subsystems.ChangeSet, http.Header, error) {
 	data, cached, headers, err := r.requester.Request()
 	if err != nil {
+		// The FDv1 requester returns its own error type for a malformed body. Convert it to the
+		// FDv2 type so that the data source reports the INVALID_DATA error kind.
+		if mje, ok := err.(datasource.MalformedJSONError); ok {
+			err = malformedJSONError{innerError: mje.Err}
+		}
 		return nil, headers, err
 	}
 
