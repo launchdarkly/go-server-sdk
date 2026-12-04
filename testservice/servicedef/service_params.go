@@ -37,6 +37,7 @@ const (
 	CapabilityInstanceID                    = "instance-id"
 	CapabilityRetryConformanceFDv1Streaming = "retry-conformance-fdv1-streaming"
 	CapabilityRetryConformanceFDv1Polling   = "retry-conformance-fdv1-polling"
+	CapabilityRetryConformanceFDv2          = "retry-conformance-fdv2"
 	CapabilityFlagOverrides                 = "flag-overrides"
 	CapabilityWrapper                       = "wrapper"
 	CapabilityHTTPProxy                     = "http-proxy"
