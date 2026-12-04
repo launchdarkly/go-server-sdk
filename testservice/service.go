@@ -56,6 +56,7 @@ var capabilities = []string{
 	servicedef.CapabilityInstanceID,
 	servicedef.CapabilityRetryConformanceFDv1Streaming,
 	servicedef.CapabilityRetryConformanceFDv1Polling,
+	servicedef.CapabilityRetryConformanceFDv2,
 	servicedef.CapabilityEventDeliveryCooldown,
 	servicedef.CapabilityDiagnosticEvents,
 	servicedef.CapabilityFlagOverrides,
