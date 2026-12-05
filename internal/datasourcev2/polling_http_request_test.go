@@ -251,3 +251,45 @@ func TestV2RequestorImplCanAppendsBasis(t *testing.T) {
 		})
 	})
 }
+
+func TestV2RequestorImplDoesNotCacheMalformedResponse(t *testing.T) {
+	flag := ldbuilders.NewFlagBuilder("flagkey").Version(1).SingleVariation(ldvalue.Bool(true)).Build()
+	expectedData := ldservicesv2.NewServerSDKData().Flags(flag).ToInitializerPayload(subsystems.NewSelector("test-state", 1))
+	etag := "123"
+
+	testWithFilters(t, func(t *testing.T, filter filterTest) {
+		handler, requestsCh := httphelpers.RecordingHandler(
+			httphelpers.SequentialHandler(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("ETag", etag)
+					w.Header().Set("Cache-Control", "max-age=0")
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte("{no"))
+				}),
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Get("If-None-Match") == etag {
+						w.WriteHeader(304)
+						return
+					}
+					ldservices.ServerSidePollingV2ServiceHandler(expectedData).ServeHTTP(w, r)
+				}),
+			),
+		)
+		httphelpers.WithServer(handler, func(ts *httptest.Server) {
+			r := newPollingRequester(sharedtest.BasicClientContext(), nil, ts.URL, filter.key)
+
+			_, _, err1 := r.Request(context.Background(), subsystems.NoSelector())
+			require.Error(t, err1)
+			assert.IsType(t, malformedJSONError{}, err1)
+			<-requestsCh
+
+			changeSet2, _, err2 := r.Request(context.Background(), subsystems.NoSelector())
+			require.NoError(t, err2)
+			require.NotNil(t, changeSet2)
+			assert.NotEmpty(t, changeSet2.Changes())
+
+			req2 := <-requestsCh
+			assert.Equal(t, "", req2.Request.Header.Get("If-None-Match"))
+		})
+	})
+}
