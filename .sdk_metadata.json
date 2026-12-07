@@ -18,6 +18,7 @@
         "fdv2": { "introduced": "7.15" },
         "fileDataSource": { "introduced": "4.4" },
         "flagChanges": { "introduced": "5.0" },
+        "flagOverrides": { "introduced": "7.18" },
         "hooks": { "introduced": "7.3" },
         "inlineContextCustomEvents": { "introduced": "7.9" },
         "inlineContextEvaluationEvents": { "introduced": "7.1" },
