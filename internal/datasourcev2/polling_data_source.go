@@ -134,13 +134,10 @@ func (pp *PollingProcessor) Sync(ds subsystems.DataSelector) <-chan subsystems.D
 					consecutiveSuccesses = 0
 				}
 
-				// When the server requested FDv1 fallback, dispatch the result as-is -- poll has
-				// already populated State (Valid on success, Interrupted on error) and FallbackToFDv1=true.
-				if result.FallbackToFDv1 {
-					send(result)
-					return
-				}
-
+				// A result that requests FDv1 fallback gets the same classification as any other
+				// result. The loop continues after it unless the error is not recoverable. The FDv1
+				// fallback synchronizer must keep polling after a directive. The data system closes an
+				// FDv2 synchronizer after a directive, and send gives up on Close.
 				if err == nil {
 					if !send(result) {
 						return
@@ -148,7 +145,7 @@ func (pp *PollingProcessor) Sync(ds subsystems.DataSelector) <-chan subsystems.D
 					continue
 				}
 
-				// Non-fallback error: mark it an unexpected failure when it is not recoverable.
+				// Mark the error an unexpected failure when it is not recoverable.
 				// Log at the appropriate level.
 				if hse, ok := err.(httpStatusError); ok {
 					if checkIfErrorIsRecoverableAndLog(
