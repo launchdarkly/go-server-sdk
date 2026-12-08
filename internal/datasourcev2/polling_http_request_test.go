@@ -278,7 +278,7 @@ func TestV2RequestorImplDoesNotCacheMalformedResponse(t *testing.T) {
 		wrap func(http.Handler) http.Handler
 	}{
 		{"direct", func(h http.Handler) http.Handler { return h }},
-		// After a redirect, httpcache stores the response under the target URL.
+		// After a redirect, the ETag is stored under the target URL.
 		{"redirected", sharedtest.RedirectTo("/final")},
 	} {
 		t.Run(mode.name, func(t *testing.T) {

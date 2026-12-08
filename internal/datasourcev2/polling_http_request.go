@@ -9,12 +9,11 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/gregjones/httpcache"
-
 	"github.com/launchdarkly/go-sdk-common/v3/ldlog"
 	"github.com/launchdarkly/go-server-sdk/v7/internal"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/datakinds"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/endpoints"
+	"github.com/launchdarkly/go-server-sdk/v7/internal/etagcache"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems"
 )
 
@@ -25,7 +24,7 @@ type pollingRequester struct {
 	filterKey  string
 	headers    http.Header
 	loggers    ldlog.Loggers
-	cache      httpcache.Cache
+	etags      *etagcache.Transport
 	// The options that the changesets use to deserialize flags and segments.
 	deserializeOptions datakinds.DeserializeOptions
 }
@@ -48,13 +47,9 @@ func newPollingRequester(
 		httpClient = context.GetHTTP().CreateHTTPClient()
 	}
 
-	cache := httpcache.NewMemoryCache()
+	etags := etagcache.NewTransport(httpClient.Transport)
 	modifiedClient := *httpClient
-	modifiedClient.Transport = &httpcache.Transport{
-		Cache:               cache,
-		MarkCachedResponses: true,
-		Transport:           httpClient.Transport,
-	}
+	modifiedClient.Transport = etags
 
 	return &pollingRequester{
 		httpClient: &modifiedClient,
@@ -62,7 +57,7 @@ func newPollingRequester(
 		filterKey:  filterKey,
 		headers:    context.GetHTTP().DefaultHeaders,
 		loggers:    context.GetLogging().Loggers,
-		cache:      cache,
+		etags:      etags,
 
 		deserializeOptions: internal.DataKindDeserializeOptions(context),
 	}
@@ -92,12 +87,12 @@ func (r *pollingRequester) Request(
 		return subsystems.NewChangeSetBuilder().NoChanges(), headers, nil
 	}
 
-	// If the response can't be processed, drop it from the HTTP cache. Otherwise its ETag would be
-	// sent on the next poll, and a 304 response would be reported as "no changes" even though we
-	// never applied this data.
+	// If the response can't be processed, forget its ETag. Otherwise it would be sent on the next
+	// poll, and a 304 response would be reported as "no changes" even though we never applied this
+	// data.
 	defer func() {
 		if err != nil {
-			r.cache.Delete(cacheKey)
+			r.etags.Delete(cacheKey)
 		}
 	}()
 
@@ -202,18 +197,20 @@ func (r *pollingRequester) makeRequest(
 		_ = res.Body.Close()
 	}()
 
+	if r.etags.NotModified(res) {
+		return nil, true, res.Header, "", nil
+	}
+
 	if err := checkForHTTPError(res.StatusCode, res.Header, url); err != nil {
 		return nil, false, res.Header, "", err
 	}
-
-	cached := res.Header.Get(httpcache.XFromCache) != ""
 
 	body, ioErr := io.ReadAll(res.Body)
 
 	if ioErr != nil {
 		return nil, false, res.Header, "", ioErr // COVERAGE: there is no way to simulate this condition in unit tests
 	}
-	// Return the URL of the last request. After a redirect, httpcache stores the response under
-	// that URL, not under the original one.
-	return body, cached, res.Header, res.Request.URL.String(), nil
+	// Return the URL of the last request. After a redirect, the ETag is stored under that URL, not
+	// under the original one.
+	return body, false, res.Header, res.Request.URL.String(), nil
 }

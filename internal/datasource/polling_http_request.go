@@ -10,14 +10,13 @@ import (
 	"github.com/launchdarkly/go-server-sdk/v7/internal"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/datakinds"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/endpoints"
+	"github.com/launchdarkly/go-server-sdk/v7/internal/etagcache"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems/ldstoretypes"
 
 	"github.com/launchdarkly/go-jsonstream/v3/jreader"
 
 	"maps"
-
-	"github.com/gregjones/httpcache"
 )
 
 // PollingRequester is the internal implementation of getting flag/segment data from the LD polling endpoints.
@@ -27,7 +26,7 @@ type PollingRequester struct {
 	filterKey  string
 	headers    http.Header
 	loggers    ldlog.Loggers
-	cache      httpcache.Cache
+	etags      *etagcache.Transport
 	// The options that the requester uses to deserialize flags and segments.
 	deserializeOptions datakinds.DeserializeOptions
 }
@@ -56,13 +55,9 @@ func NewPollingRequester(
 		httpClient = context.GetHTTP().CreateHTTPClient()
 	}
 
-	cache := httpcache.NewMemoryCache()
+	etags := etagcache.NewTransport(httpClient.Transport)
 	modifiedClient := *httpClient
-	modifiedClient.Transport = &httpcache.Transport{
-		Cache:               cache,
-		MarkCachedResponses: true,
-		Transport:           httpClient.Transport,
-	}
+	modifiedClient.Transport = etags
 
 	return &PollingRequester{
 		httpClient: &modifiedClient,
@@ -70,7 +65,7 @@ func NewPollingRequester(
 		filterKey:  filterKey,
 		headers:    context.GetHTTP().DefaultHeaders,
 		loggers:    context.GetLogging().Loggers,
-		cache:      cache,
+		etags:      etags,
 
 		deserializeOptions: internal.DataKindDeserializeOptions(context),
 	}
@@ -88,7 +83,8 @@ func (r *PollingRequester) FilterKey() string {
 
 // Request makes a request to the LaunchDarkly polling endpoint for feature flag updates.
 // It returns the data in the form of a slice of ldstoretypes.Collection.
-// The boolean return value indicates whether the data was served from the cache.
+// The boolean return value is true if the server reported that the data has not changed since the
+// last successful request, in which case no data is returned.
 // If an error occurs, it will be returned as the third return value.
 func (r *PollingRequester) Request() ([]ldstoretypes.Collection, bool, http.Header, error) {
 	if r.loggers.IsDebugEnabled() {
@@ -106,9 +102,9 @@ func (r *PollingRequester) Request() ([]ldstoretypes.Collection, bool, http.Head
 	reader := jreader.NewReader(body)
 	data := parseAllStoreDataFromJSONReader(&reader, r.deserializeOptions)
 	if err := reader.Error(); err != nil {
-		// Drop the unusable response from the HTTP cache. Otherwise its ETag would be sent on the
-		// next poll, and a 304 response would be treated as cached data that was never applied.
-		r.cache.Delete(cacheKey)
+		// Forget the unusable response's ETag. Otherwise it would be sent on the next poll, and a
+		// 304 response would be treated as "no changes" to data that was never applied.
+		r.etags.Delete(cacheKey)
 		return nil, false, headers, MalformedJSONError{err}
 	}
 	return data, cached, headers, nil
@@ -144,18 +140,20 @@ func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Head
 		_ = res.Body.Close()
 	}()
 
+	if r.etags.NotModified(res) {
+		return nil, true, res.Header, "", nil
+	}
+
 	if err := checkForHTTPError(res.StatusCode, url); err != nil {
 		return nil, false, res.Header, "", err
 	}
-
-	cached := res.Header.Get(httpcache.XFromCache) != ""
 
 	body, ioErr := io.ReadAll(res.Body)
 
 	if ioErr != nil {
 		return nil, false, res.Header, "", ioErr // COVERAGE: there is no way to simulate this condition in unit tests
 	}
-	// Return the URL of the last request. After a redirect, httpcache stores the response under
-	// that URL, not under the original one.
-	return body, cached, res.Header, res.Request.URL.String(), nil
+	// Return the URL of the last request. After a redirect, the ETag is stored under that URL, not
+	// under the original one.
+	return body, false, res.Header, res.Request.URL.String(), nil
 }
