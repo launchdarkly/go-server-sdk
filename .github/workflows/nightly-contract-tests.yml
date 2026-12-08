@@ -22,10 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: go-versions
     # Each harness version runs in its own job so the two suites run in
-    # parallel and each gets a timeout sized to its own long-running tests.
-    # Those tests are almost entirely wall-clock waiting. A regression that
-    # stops retrying makes each scenario burn its full timeout instead of
-    # returning early, so the timeouts leave headroom over a passing run.
+    # parallel. Their long-running tests are almost entirely wall-clock
+    # waiting. A regression that stops retrying makes each scenario burn its
+    # full timeout instead of returning early, so the timeout leaves headroom
+    # over a passing run. 180 minutes is the standard nightly contract test
+    # timeout across the SDKs.
     strategy:
       fail-fast: false
       matrix:
@@ -33,14 +34,12 @@ jobs:
           # v2 takes about 65 minutes.
           - harness: v2
             suppressions: testservice/test-suppressions.txt
-            timeout: 120
           # v3 takes about 85 minutes, and a passing run can take up to 110.
           # Most of that is the FDv2 synchronizer parking tests, which wait
           # out real park durations of 2.5 to 20 minutes.
           - harness: v3
             suppressions: testservice/test-suppressions-fdv2.txt
-            timeout: 150
-    timeout-minutes: ${{ matrix.timeout }}
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7.0.1
         with:
