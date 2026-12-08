@@ -251,3 +251,90 @@ func TestV2RequestorImplCanAppendsBasis(t *testing.T) {
 		})
 	})
 }
+
+func TestV2RequestorImplDoesNotCacheMalformedResponse(t *testing.T) {
+	flag := ldbuilders.NewFlagBuilder("flagkey").Version(1).SingleVariation(ldvalue.Bool(true)).Build()
+	expectedData := ldservicesv2.NewServerSDKData().Flags(flag).ToInitializerPayload(subsystems.NewSelector("test-state", 1))
+	etag := "123"
+
+	intent := `{"event":"server-intent","data":{"payloads":[{"id":"p","target":1,"intentCode":"xfer-full","reason":"r"}]}}`
+	transferred := `{"event":"payload-transferred","data":{"state":"s1","version":1}}`
+	badResponses := []struct {
+		name string
+		body string
+	}{
+		{"malformed JSON", "{no"},
+		{"malformed put-object event", `{"events":[` + intent + `,{"event":"put-object","data":5}]}`},
+		{"no server intent", `{"events":[` + transferred + `]}`},
+		{"no known events", `{"events":[{"event":"unknown","data":{}}]}`},
+		// The envelope is valid, but the flag object is not. The store can't apply it.
+		{"malformed flag object", `{"events":[` + intent +
+			`,{"event":"put-object","data":{"version":1,"kind":"flag","key":"f","object":{"key":"f","version":1,"on":"x"}}},` +
+			transferred + `]}`},
+	}
+
+	for _, mode := range []struct {
+		name string
+		wrap func(http.Handler) http.Handler
+	}{
+		{"direct", func(h http.Handler) http.Handler { return h }},
+		// After a redirect, httpcache stores the response under the target URL.
+		{"redirected", sharedtest.RedirectTo("/final")},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			for _, bad := range badResponses {
+				t.Run(bad.name, func(t *testing.T) {
+					testWithFilters(t, func(t *testing.T, filter filterTest) {
+						handler, requestsCh := httphelpers.RecordingHandler(
+							httphelpers.SequentialHandler(
+								http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+									w.Header().Set("ETag", etag)
+									w.Header().Set("Cache-Control", "max-age=0")
+									w.Header().Set("Content-Type", "application/json")
+									_, _ = w.Write([]byte(bad.body))
+								}),
+								http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+									if r.Header.Get("If-None-Match") == etag {
+										w.WriteHeader(304)
+										return
+									}
+									ldservices.ServerSidePollingV2ServiceHandler(expectedData).ServeHTTP(w, r)
+								}),
+							),
+						)
+						httphelpers.WithServer(mode.wrap(handler), func(ts *httptest.Server) {
+							r := newPollingRequester(sharedtest.BasicClientContext(), nil, ts.URL, filter.key)
+
+							_, _, err1 := r.Request(context.Background(), subsystems.NoSelector())
+							require.Error(t, err1)
+							<-requestsCh
+
+							changeSet2, _, err2 := r.Request(context.Background(), subsystems.NoSelector())
+							require.NoError(t, err2)
+							require.NotNil(t, changeSet2)
+							assert.NotEmpty(t, changeSet2.Changes())
+
+							req2 := <-requestsCh
+							assert.Equal(t, "", req2.Request.Header.Get("If-None-Match"))
+						})
+					})
+				})
+			}
+		})
+	}
+}
+
+func TestV2RequestorImplReportsMalformedObjectAsMalformedJSON(t *testing.T) {
+	body := `{"events":[
+		{"event":"server-intent","data":{"payloads":[{"id":"p","target":1,"intentCode":"xfer-full","reason":"r"}]}},
+		{"event":"put-object","data":{"version":1,"kind":"flag","key":"f","object":{"key":"f","version":1,"on":"x"}}},
+		{"event":"payload-transferred","data":{"state":"s1","version":1}}]}`
+	handler := httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": {"application/json"}}, []byte(body))
+	httphelpers.WithServer(handler, func(ts *httptest.Server) {
+		r := newPollingRequester(sharedtest.BasicClientContext(), nil, ts.URL, "")
+
+		changeSet, _, err := r.Request(context.Background(), subsystems.NoSelector())
+		assert.Nil(t, changeSet)
+		assert.IsType(t, malformedJSONError{}, err)
+	})
+}
