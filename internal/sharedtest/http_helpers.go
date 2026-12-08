@@ -17,6 +17,7 @@ func RedirectTo(prefix string) func(http.Handler) http.Handler {
 			}
 			target := *r.URL
 			target.Path = prefix + r.URL.Path
+			//nolint:gosec // test helper: the target is a path on the same test server
 			http.Redirect(w, r, target.RequestURI(), http.StatusTemporaryRedirect)
 		})
 	}
