@@ -142,7 +142,15 @@ func (r *pollingRequester) Request(
 					return nil, headers, err
 				}
 				changeset, err := changeSet.Finish(selector)
-				return changeset, headers, err
+				if err != nil {
+					return nil, headers, err
+				}
+				// Decode the flag and segment objects now. The store can't apply a change set with a
+				// malformed object, so report it here, and the cache entry is dropped.
+				if _, err := changeset.Collections(); err != nil {
+					return nil, headers, malformedJSONError{err}
+				}
+				return changeset, headers, nil
 			}
 		}
 	}
@@ -205,5 +213,7 @@ func (r *pollingRequester) makeRequest(
 	if ioErr != nil {
 		return nil, false, res.Header, "", ioErr // COVERAGE: there is no way to simulate this condition in unit tests
 	}
-	return body, cached, res.Header, req.URL.String(), nil
+	// Return the URL of the last request. After a redirect, httpcache stores the response under
+	// that URL, not under the original one.
+	return body, cached, res.Header, res.Request.URL.String(), nil
 }

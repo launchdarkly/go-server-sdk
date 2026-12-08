@@ -155,5 +155,7 @@ func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Head
 	if ioErr != nil {
 		return nil, false, res.Header, "", ioErr // COVERAGE: there is no way to simulate this condition in unit tests
 	}
-	return body, cached, res.Header, req.URL.String(), nil
+	// Return the URL of the last request. After a redirect, httpcache stores the response under
+	// that URL, not under the original one.
+	return body, cached, res.Header, res.Request.URL.String(), nil
 }
