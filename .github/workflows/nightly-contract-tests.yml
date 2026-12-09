@@ -18,14 +18,28 @@ jobs:
     uses: launchdarkly/gh-actions/.github/workflows/sdk-go-version-matrix.yml@main
 
   nightly-contract-tests:
-    name: ${{ format('Contract Tests, Go {0}', needs.go-versions.outputs.latest) }}
+    name: ${{ format('Contract Tests {0}, Go {1}', matrix.harness, needs.go-versions.outputs.latest) }}
     runs-on: ubuntu-latest
     needs: go-versions
-    # The long-running tests are almost entirely wall-clock waiting, so this job
-    # runs roughly an hour. A regression that stops retrying makes each scenario
-    # burn its full timeout instead of returning early, so leave headroom --
-    # while staying well under the 6-hour default that would otherwise apply.
-    timeout-minutes: 120
+    # Each harness version runs in its own job so the two suites run in
+    # parallel. Their long-running tests are almost entirely wall-clock
+    # waiting. A regression that stops retrying makes each scenario burn its
+    # full timeout instead of returning early, so the timeout leaves headroom
+    # over a passing run. 180 minutes is the standard nightly contract test
+    # timeout across the SDKs.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # v2 takes about 65 minutes.
+          - harness: v2
+            suppressions: testservice/test-suppressions.txt
+          # v3 takes about 85 minutes, and a passing run can take up to 110.
+          # Most of that is the FDv2 synchronizer parking tests, which wait
+          # out real park durations of 2.5 to 20 minutes.
+          - harness: v3
+            suppressions: testservice/test-suppressions-fdv2.txt
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -48,32 +62,22 @@ jobs:
       - name: Create JUnit output directory
         run: mkdir -p junit
 
-      - name: Run SDK contract test v2
+      - name: Run SDK contract test ${{ matrix.harness }}
         uses: launchdarkly/gh-actions/actions/contract-tests@contract-tests/v1
         with:
           test_service_port: '10000'
-          token: ${{ secrets.GITHUB_TOKEN }}
-          debug_logging: 'true'
-          stop_service: 'false'
-          enable_persistence_tests: 'false'
-          extra_params: '-skip-from=testservice/test-suppressions.txt -enable-long-running-tests -junit junit/contract-tests-v2.xml'
-
-      - name: Run SDK contract test v3
-        uses: launchdarkly/gh-actions/actions/contract-tests@contract-tests/v1
-        with:
-          test_service_port: '10000'
-          version: 'v3'
-          branch: 'v3'
+          version: ${{ matrix.harness }}
+          branch: ${{ matrix.harness }}
           token: ${{ secrets.GITHUB_TOKEN }}
           debug_logging: 'true'
           enable_persistence_tests: 'false'
-          extra_params: '-skip-from=testservice/test-suppressions-fdv2.txt -enable-long-running-tests -junit junit/contract-tests-v3.xml'
+          extra_params: '-skip-from=${{ matrix.suppressions }} -enable-long-running-tests -junit junit/contract-tests-${{ matrix.harness }}.xml'
 
       - name: Upload contract test results
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: contract-test-results
+          name: contract-test-results-${{ matrix.harness }}
           path: junit/
           if-no-files-found: warn
 
@@ -81,6 +85,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: contract-test-service-log
+          name: contract-test-service-log-${{ matrix.harness }}
           path: /tmp/sdk-contract-test-service.log
           if-no-files-found: warn
