@@ -1,6 +1,7 @@
 package datasource
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -91,7 +92,7 @@ func (r *PollingRequester) Request() ([]ldstoretypes.Collection, bool, http.Head
 		r.loggers.Debug("Polling LaunchDarkly for feature flag updates")
 	}
 
-	body, cached, headers, cacheKey, err := r.makeRequest(endpoints.PollingRequestPath)
+	body, cached, headers, result, err := r.makeRequest(endpoints.PollingRequestPath)
 	if err != nil {
 		return nil, false, headers, err
 	}
@@ -104,20 +105,21 @@ func (r *PollingRequester) Request() ([]ldstoretypes.Collection, bool, http.Head
 	if err := reader.Error(); err != nil {
 		// Forget the unusable response's ETag. Otherwise it would be sent on the next poll, and a
 		// 304 response would be treated as "no changes" to data that was never applied.
-		r.etags.Delete(cacheKey)
+		r.etags.Forget(result)
 		return nil, false, headers, MalformedJSONError{err}
 	}
 	return data, cached, headers, nil
 }
 
-func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Header, string, error) {
-	req, reqErr := http.NewRequest("GET", endpoints.AddPath(r.baseURI, resource), nil)
+func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Header, *etagcache.Result, error) {
+	ctx, result := etagcache.WithResult(context.Background())
+	req, reqErr := http.NewRequestWithContext(ctx, "GET", endpoints.AddPath(r.baseURI, resource), nil)
 	if reqErr != nil {
 		reqErr = fmt.Errorf(
 			"unable to create a poll request; this is not a network problem, most likely a bad base URI: %w",
 			reqErr,
 		)
-		return nil, false, nil, "", reqErr
+		return nil, false, nil, nil, reqErr
 	}
 	if r.filterKey != "" {
 		req.URL.RawQuery = url.Values{
@@ -132,7 +134,7 @@ func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Head
 	res, resErr := r.httpClient.Do(req)
 
 	if resErr != nil {
-		return nil, false, nil, "", resErr
+		return nil, false, nil, nil, resErr
 	}
 
 	defer func() {
@@ -140,20 +142,18 @@ func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Head
 		_ = res.Body.Close()
 	}()
 
-	if r.etags.NotModified(res) {
-		return nil, true, res.Header, "", nil
+	if result.NotModified() {
+		return nil, true, res.Header, result, nil
 	}
 
 	if err := checkForHTTPError(res.StatusCode, url); err != nil {
-		return nil, false, res.Header, "", err
+		return nil, false, res.Header, result, err
 	}
 
 	body, ioErr := io.ReadAll(res.Body)
 
 	if ioErr != nil {
-		return nil, false, res.Header, "", ioErr // COVERAGE: there is no way to simulate this condition in unit tests
+		return nil, false, res.Header, result, ioErr
 	}
-	// Return the URL of the last request. After a redirect, the ETag is stored under that URL, not
-	// under the original one.
-	return body, false, res.Header, res.Request.URL.String(), nil
+	return body, false, res.Header, result, nil
 }

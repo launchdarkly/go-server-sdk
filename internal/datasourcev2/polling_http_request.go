@@ -79,7 +79,7 @@ func (r *pollingRequester) Request(
 		r.loggers.Debug("Polling LaunchDarkly for feature flag updates")
 	}
 
-	body, cached, headers, cacheKey, err := r.makeRequest(ctx, endpoints.PollingRequestV2Path, selector)
+	body, cached, headers, result, err := r.makeRequest(ctx, endpoints.PollingRequestV2Path, selector)
 	if err != nil {
 		return nil, headers, err
 	}
@@ -92,7 +92,7 @@ func (r *pollingRequester) Request(
 	// data.
 	defer func() {
 		if err != nil {
-			r.etags.Delete(cacheKey)
+			r.etags.Forget(result)
 		}
 	}()
 
@@ -157,14 +157,15 @@ func (r *pollingRequester) makeRequest(
 	ctx context.Context,
 	resource string,
 	selector subsystems.Selector,
-) ([]byte, bool, http.Header, string, error) {
+) ([]byte, bool, http.Header, *etagcache.Result, error) {
+	ctx, result := etagcache.WithResult(ctx)
 	req, reqErr := http.NewRequestWithContext(ctx, "GET", endpoints.AddPath(r.baseURI, resource), nil)
 	if reqErr != nil {
 		reqErr = fmt.Errorf(
 			"unable to create a poll request; this is not a network problem, most likely a bad base URI: %w",
 			reqErr,
 		)
-		return nil, false, nil, "", reqErr
+		return nil, false, nil, nil, reqErr
 	}
 
 	params := url.Values{}
@@ -189,7 +190,7 @@ func (r *pollingRequester) makeRequest(
 	res, resErr := r.httpClient.Do(req)
 
 	if resErr != nil {
-		return nil, false, nil, "", resErr
+		return nil, false, nil, nil, resErr
 	}
 
 	defer func() {
@@ -197,20 +198,18 @@ func (r *pollingRequester) makeRequest(
 		_ = res.Body.Close()
 	}()
 
-	if r.etags.NotModified(res) {
-		return nil, true, res.Header, "", nil
+	if result.NotModified() {
+		return nil, true, res.Header, result, nil
 	}
 
 	if err := checkForHTTPError(res.StatusCode, res.Header, url); err != nil {
-		return nil, false, res.Header, "", err
+		return nil, false, res.Header, result, err
 	}
 
 	body, ioErr := io.ReadAll(res.Body)
 
 	if ioErr != nil {
-		return nil, false, res.Header, "", ioErr // COVERAGE: there is no way to simulate this condition in unit tests
+		return nil, false, res.Header, result, ioErr
 	}
-	// Return the URL of the last request. After a redirect, the ETag is stored under that URL, not
-	// under the original one.
-	return body, false, res.Header, res.Request.URL.String(), nil
+	return body, false, res.Header, result, nil
 }
