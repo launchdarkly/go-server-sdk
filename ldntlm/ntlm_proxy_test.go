@@ -206,9 +206,9 @@ func ntlmMessage(header string, messageType uint32) ([]byte, error) {
 	return msg, nil
 }
 
-// verifyAuthenticateMessage checks an AUTHENTICATE message (MS-NLMP 2.2.1.3) names the expected
-// user and domain, and that its NTLMv2 response was computed from the expected password and the
-// server challenge in proxyAuthStep2Challenge, as a server would (MS-NLMP 3.3.2).
+// verifyAuthenticateMessage checks an AUTHENTICATE message names the configured user and domain,
+// and that its NTLMv2 response was computed from the expected password and the server challenge
+// in proxyAuthStep2Challenge, as a server would.
 func verifyAuthenticateMessage(header string) error {
 	msg, err := ntlmMessage(header, 3)
 	if err != nil {
