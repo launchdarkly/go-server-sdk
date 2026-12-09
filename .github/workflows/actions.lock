@@ -30,6 +30,7 @@ workflows:
         - 'actions/setup-go@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'launchdarkly/gh-actions@contract-tests/v1'
+        - 'launchdarkly/gh-actions@notify-workflow-failure/v0.1.0'
     '.github/workflows/release-please.yml':
         - 'googleapis/release-please-action@v5.0.0'
     '.github/workflows/stale.yml': []
@@ -64,8 +65,20 @@ dependencies:
         commit: 'sha1-5adb11fd6953e1bc35d9cf1fc1b4374c464e3a8b'
         owner_id: 8039656
         repo_id: 622026187
+    'launchdarkly/gh-actions@notify-workflow-failure/v0.1.0':
+        ref: 'notify-workflow-failure/v0.1.0'
+        commit: 'sha1-a583a4e1224fff0072979dfd5157a14f94f4ced2'
+        owner_id: 8039656
+        repo_id: 622026187
+        uses:
+            - 'slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa'
     'launchdarkly/gh-actions@persistent-stores/v0':
         ref: 'persistent-stores/v0'
         commit: 'sha1-1beb3f37dc2df4e2aaa1218f0f746ea6edad4fb5'
         owner_id: 8039656
         repo_id: 622026187
+    'slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa':
+        ref: 'v4.1.0'
+        commit: 'sha1-0bc3581177d9a0f8d555e07689384b376528e8fa'
+        owner_id: 6962987
+        repo_id: 306439799
