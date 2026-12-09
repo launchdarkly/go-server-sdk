@@ -2,6 +2,18 @@
 
 All notable changes to the LaunchDarkly Go SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [7.23.2](https://github.com/launchdarkly/go-server-sdk/compare/v7.23.1...v7.23.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* Classify HTTP errors from the FDv1 fallback synchronizer ([#527](https://github.com/launchdarkly/go-server-sdk/issues/527)) ([c728f99](https://github.com/launchdarkly/go-server-sdk/commit/c728f99b283491f1343874b3e2bde69c70d9cd6a))
+* Prevent the FDv1 fallback synchronizer from restarting in a tight loop when responses request FDv1 fallback ([#530](https://github.com/launchdarkly/go-server-sdk/issues/530)) ([49af20a](https://github.com/launchdarkly/go-server-sdk/commit/49af20a317634b759d5bf5fa38bb44bde46e2e4d))
+* Report malformed FDv1 fallback responses as invalid data ([#529](https://github.com/launchdarkly/go-server-sdk/issues/529)) ([6e16308](https://github.com/launchdarkly/go-server-sdk/commit/6e1630850d760ff7b1864461010c20c875dab8e3))
+* Reset stream reconnect backoff after a long-lived connection drops ([#526](https://github.com/launchdarkly/go-server-sdk/issues/526)) ([188e8ac](https://github.com/launchdarkly/go-server-sdk/commit/188e8ac91b1bc3cb6aff5e53441b03a1ec6720a3))
+* Resume polling updates after the SDK receives a malformed polling response ([fb8ee9a](https://github.com/launchdarkly/go-server-sdk/commit/fb8ee9ae52777088bdb775d9eb32ec7d338ec945))
+* Update go-ntlm-proxy-auth to v1.0.5, which uses upstream go-ntlmssp ([#538](https://github.com/launchdarkly/go-server-sdk/issues/538)) ([ccba39d](https://github.com/launchdarkly/go-server-sdk/commit/ccba39d670743ee6d7105471fff53053aa658e67))
+
 ## [7.23.1](https://github.com/launchdarkly/go-server-sdk/compare/v7.23.0...v7.23.1) (2026-11-23)
 
 
