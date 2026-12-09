@@ -1,13 +1,21 @@
 package ldntlm
 
 import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/md5"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
+	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/launchdarkly/go-test-helpers/v3/httphelpers"
 
@@ -25,12 +33,11 @@ const (
 	targetServer  = "example.com:80"
 	targetURLPath = "/test"
 	responseBody  = "hello"
-	// The following base64 NTLM message strings/patterns should not be considered authoritative; the exact content will
-	// vary depending on the time, the server implementation, etc. We're just verifying that the proxy logic is sending
-	// well-formed messages in the order that we expect, and is able to decode a well-formed server response.
-	proxyAuthStep1Expected      = "NTLM TlRMTVNTUAABAAAAAZKIoAYABgAoAAAAAAAAAC4AAAAGAbEdAAAAD0RPTUFJTg=="
-	proxyAuthStep2Challenge     = "NTLM TlRMTVNTUAACAAAADAAMADAAAAA1gomgZ38cVXpe6WwAAAAAAAAAAEYARgA8AAAAVABFAFMAVABOAFQAAgAMAFQARQBTAFQATgBUAAEADABNAEUATQBCAEUAUgADAB4AbQBlAG0AYgBlAHIALgB0AGUAcwB0AC4AYwBvAG0AAAAAAA=="
-	proxyAuthStep3ExpectedRegex = "NTLM TlRMTVNTUAADAAAAAAAAAEAAAAB2AHYAQAAAAAwADAC2AAAAEAAQAMIAAAAUABQA0gAAAAAAAAAAAAAANYK.*AAAAAAgAMAFQARQBTAFQATgBUAAEADABNAEUATQBCAEUAUgADAB4AbQBlAG0AYgBlAHIALgB0AGUAcwB0AC4AYwBvAG0AAAAAAAAAAABUAEUAUwBUAE4AVAB1AHMAZQByAG4AYQBtAGUAZwBvAC0AbgB0AGwAbQBzAHMAcAA="
+	// NT hash (MD4 of the UTF-16LE password) of password, used to verify the client's NTLMv2 response.
+	passwordNTHash = "8846f7eaee8fb117ad06bdd830b7586c"
+	// A CHALLENGE message captured from a server whose domain is TESTNT. Bytes 24-31 are the
+	// server challenge.
+	proxyAuthStep2Challenge = "NTLM TlRMTVNTUAACAAAADAAMADAAAAA1gomgZ38cVXpe6WwAAAAAAAAAAEYARgA8AAAAVABFAFMAVABOAFQAAgAMAFQARQBTAFQATgBUAAEADABNAEUATQBCAEUAUgADAB4AbQBlAG0AYgBlAHIALgB0AGUAcwB0AC4AYwBvAG0AAAAAAA=="
 )
 
 func TestCanConnectToNTLMProxyServer(t *testing.T) {
@@ -153,7 +160,7 @@ func makeFakeNTLMProxyHandler() http.Handler {
 			}
 			switch step {
 			case 1:
-				if proxyAuth != proxyAuthStep1Expected {
+				if _, err := ntlmMessage(proxyAuth, 1); err != nil {
 					badAuth()
 					return
 				}
@@ -162,7 +169,8 @@ func makeFakeNTLMProxyHandler() http.Handler {
 					return
 				}
 			case 2:
-				if matched, _ := regexp.MatchString(proxyAuthStep3ExpectedRegex, proxyAuth); !matched {
+				if err := verifyAuthenticateMessage(proxyAuth); err != nil {
+					fmt.Printf("AUTHENTICATE message rejected: %s\n", err)
 					badAuth()
 					return
 				}
@@ -176,4 +184,99 @@ func makeFakeNTLMProxyHandler() http.Handler {
 			}
 		}
 	})
+}
+
+// ntlmMessage decodes an "NTLM <base64>" header value and checks it is an NTLM message of the
+// given type.
+func ntlmMessage(header string, messageType uint32) ([]byte, error) {
+	token, ok := strings.CutPrefix(header, "NTLM ")
+	if !ok {
+		return nil, errors.New("not an NTLM header")
+	}
+	msg, err := base64.StdEncoding.DecodeString(token)
+	if err != nil {
+		return nil, err
+	}
+	if len(msg) < 12 || !bytes.Equal(msg[:8], []byte("NTLMSSP\x00")) {
+		return nil, errors.New("missing NTLMSSP signature")
+	}
+	if got := binary.LittleEndian.Uint32(msg[8:12]); got != messageType {
+		return nil, fmt.Errorf("message type %d, want %d", got, messageType)
+	}
+	return msg, nil
+}
+
+// verifyAuthenticateMessage checks an AUTHENTICATE message (MS-NLMP 2.2.1.3) names the expected
+// user and domain, and that its NTLMv2 response was computed from the expected password and the
+// server challenge in proxyAuthStep2Challenge, as a server would (MS-NLMP 3.3.2).
+func verifyAuthenticateMessage(header string) error {
+	msg, err := ntlmMessage(header, 3)
+	if err != nil {
+		return err
+	}
+	field := func(offset int) ([]byte, error) {
+		if len(msg) < offset+8 {
+			return nil, errors.New("message too short")
+		}
+		n := int(binary.LittleEndian.Uint16(msg[offset:]))
+		start := int(binary.LittleEndian.Uint32(msg[offset+4:]))
+		if start+n > len(msg) {
+			return nil, errors.New("field extends beyond message")
+		}
+		return msg[start : start+n], nil
+	}
+	nt, err := field(20)
+	if err != nil {
+		return err
+	}
+	rawDomain, err := field(28)
+	if err != nil {
+		return err
+	}
+	rawUser, err := field(36)
+	if err != nil {
+		return err
+	}
+	gotDomain, gotUser := fromUTF16LE(rawDomain), fromUTF16LE(rawUser)
+	if gotUser != username || gotDomain != domain {
+		return fmt.Errorf(`message names %s\%s, want %s\%s`, gotDomain, gotUser, domain, username)
+	}
+	if len(nt) < 16 {
+		return errors.New("NTLMv2 response too short")
+	}
+
+	challenge, err := ntlmMessage(proxyAuthStep2Challenge, 2)
+	if err != nil {
+		return err
+	}
+	ntHash, _ := hex.DecodeString(passwordNTHash)
+	responseKey := hmacMD5(ntHash, toUTF16LE(strings.ToUpper(gotUser)+gotDomain))
+	if !hmac.Equal(hmacMD5(responseKey, challenge[24:32], nt[16:]), nt[:16]) {
+		return errors.New("NTLMv2 response does not match the password")
+	}
+	return nil
+}
+
+func hmacMD5(key []byte, data ...[]byte) []byte {
+	m := hmac.New(md5.New, key)
+	for _, d := range data {
+		m.Write(d)
+	}
+	return m.Sum(nil)
+}
+
+func toUTF16LE(s string) []byte {
+	var b []byte
+	for _, u := range utf16.Encode([]rune(s)) {
+		b = binary.LittleEndian.AppendUint16(b, u)
+	}
+	return b
+}
+
+func fromUTF16LE(b []byte) string {
+	u := make([]uint16, len(b)/2)
+	for i := range u {
+		u[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	return string(utf16.Decode(u))
 }
