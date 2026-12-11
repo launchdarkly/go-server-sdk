@@ -1,6 +1,7 @@
 package filedata
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1332,6 +1333,37 @@ func TestReloaderFailingLoadReportsTheFirstFailure(t *testing.T) {
 	require.ErrorAs(t, f.requireErrored(t), &readErr)
 	assert.Equal(t, f.path, readErr.Path)
 	f.requireQuiet(t, 50*time.Millisecond)
+}
+
+func TestReloaderReportsADocumentThatFailsTheCheckWhileAnotherFileIsHeldBack(t *testing.T) {
+	// The first file is emptied in place, and the second file gets an entry that the check
+	// rejects. The rejection fails the load like a file that cannot be parsed, so the load
+	// reports it and does not hold the first file back.
+	errRejected := errors.New("rejected entry")
+	second := filepath.Join(t.TempDir(), "second.yaml")
+	require.NoError(t, os.WriteFile(second, []byte(yamlFlag2), 0600))
+	f, mockLog, _ := newFakeClockFixture(t, func(cfg *ReloaderConfig) {
+		cfg.Paths = append(cfg.Paths, second)
+		cfg.CheckDocument = func(doc Document) error {
+			if doc.FlagValues != nil {
+				if _, ok := (*doc.FlagValues)["rejected"]; ok {
+					return errRejected
+				}
+			}
+			return nil
+		}
+	})
+	require.Equal(t, []string{"flag1", "flag2"}, flagKeys(f.requireLoadApplies(t)))
+
+	emptyInPlace(t, f.path)
+	require.NoError(t, os.WriteFile(second, []byte("flagValues:\n  rejected: true\n"), 0600))
+	f.reloader.ReloadNow()
+	var readErr *ReadError
+	require.ErrorAs(t, f.requireErrored(t), &readErr)
+	assert.Equal(t, second, readErr.Path)
+	assert.ErrorIs(t, readErr, errRejected)
+	assert.Equal(t, 0, holdCount(mockLog))
+	f.requireNoCallback(t)
 }
 
 func TestReloaderAnotherFilesBoundDoesNotCutShortARewrite(t *testing.T) {

@@ -373,17 +373,17 @@ func (r *Reloader) reload(isRetry bool) time.Duration {
 		files = append(files, FileSummary{Path: path, Present: true})
 	}
 	// A failure comes first, then a hold, then the merge, which runs only once every file has
-	// been read.
+	// been read. A document that fails CheckDocument is a failure, so it comes before a hold.
 	if failure != nil {
 		return r.fail(failure)
+	}
+	if err := r.checkDocuments(docs, files); err != nil {
+		return r.fail(err)
 	}
 	if len(heldBack) > 0 {
 		return r.readAgainLater(heldBack, r.now())
 	}
 
-	if err := r.checkDocuments(docs, files); err != nil {
-		return r.fail(err)
-	}
 	merged, err := Merge(r.cfg.DuplicateKeysHandling, r.cfg.MakeFlagWithValue, docs...)
 	if err != nil {
 		return r.fail(err)
