@@ -1209,6 +1209,28 @@ func TestReloaderStartsTheBoundOfAFileThatFailsToReadOver(t *testing.T) {
 	f.requireLoadHolds(t, mockLog, holds, 1)
 }
 
+func TestReloaderFileThatFailsToReadStartsANewDelayWhenItIsCreatedEmptyAgain(t *testing.T) {
+	// Without SkipMissingPaths, a missing file fails the load. The file is emptied and held
+	// back, then deleted, then created empty again with the same modification time, as a file
+	// system with coarse timestamps can record. The load that fails to read the file ends its
+	// empty state, so its new emptying gets a delay of its own.
+	f, mockLog, clock := newFakeClockFixture(t, nil)
+	f.requireLoadApplies(t)
+	f.write(t, "")
+	info, err := os.Stat(f.path)
+	require.NoError(t, err)
+	holds := f.requireLoadHolds(t, mockLog, 0, 1)
+
+	require.NoError(t, os.Remove(f.path))
+	f.reloader.ReloadNow()
+	f.requireErrored(t)
+
+	clock.Advance(fakeClockRetryDelay * 70 / 60)
+	require.NoError(t, os.WriteFile(f.path, nil, 0600))
+	require.NoError(t, os.Chtimes(f.path, info.ModTime(), info.ModTime()))
+	f.requireLoadHolds(t, mockLog, holds, 1)
+}
+
 func TestReloaderLoadThatHoldsAFileBackAndThenFailsDoesNotStartBoundsOver(t *testing.T) {
 	// The first two files are rewritten in place in turn, so that every load holds one of them
 	// back, and every other load then fails on a third file. A load that holds a file back does

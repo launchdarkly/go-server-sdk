@@ -114,7 +114,8 @@ type Reloader struct {
 // with no entries.
 type emptyFile struct {
 	// since is when a load found the file with no entries after a read with entries or a
-	// write, and state is the file's state then. since is zero after a read with entries.
+	// write, and state is the file's state then. since is zero after a load finds the file
+	// with content, missing, or unreadable.
 	since time.Time
 	state fileState
 	// firstHeld is when a load first held the file back, or zero when the file has not been
@@ -329,7 +330,7 @@ func (r *Reloader) reload(isRetry bool) time.Duration {
 				files = append(files, FileSummary{Path: path})
 				continue
 			}
-			reached = append(reached, path)
+			reached = r.noteNotEmpty(path, reached)
 			fail(&ReadError{Err: wrapReadError(err), Path: path})
 			continue
 		}
@@ -431,7 +432,7 @@ func (r *Reloader) reload(isRetry bool) time.Duration {
 }
 
 // noteNotEmpty records a file that a load found with content, even content that fails to
-// parse, or found missing, among the files that the load got to. If the file was empty
+// parse, or found missing, or failed to read, among the files that the load got to. If the file was empty
 // before, its empty state has ended, so its next emptying starts a new delay even where a
 // coarse modification time makes it look the same.
 func (r *Reloader) noteNotEmpty(path string, reached []string) []string {
@@ -448,8 +449,8 @@ func (r *Reloader) noteNotEmpty(path string, reached []string) []string {
 // however many loads find it so in that time. A change of its state, its modification time
 // and size read through any symbolic link, means that it was written since a load last
 // found it so, for example rewritten and truncated again between two loads, so the delay
-// starts over; so does a read with content, even content that fails to parse, or finding
-// the file missing. A file is held back for at most maxHoldRetryDelays retry delays from
+// starts over; so does a read with content, even content that fails to parse, finding the
+// file missing, or failing to read it. A file is held back for at most maxHoldRetryDelays retry delays from
 // when a load first held it back, so that a file that keeps being written while every load
 // finds it empty, or files that are rewritten or emptied in turn, are not held back without
 // end. The bound is the file's own, and it starts over only at a load that holds nothing
