@@ -461,3 +461,96 @@ func TestFDv2StartingSynchronizerDoesNotChangeStateSince(t *testing.T) {
 	// The state did not change, so neither did the time it changed.
 	assert.Equal(t, stateSince, system.DataSourceStatusProvider().GetStatus().StateSince)
 }
+
+// fallbackDirective returns a result that directs a fallback to FDv1.
+func fallbackDirective(result subsystems.DataSynchronizerResult) subsystems.DataSynchronizerResult {
+	result.FallbackToFDv1 = true
+	return result
+}
+
+// A directive from the FDv1 fallback synchronizer itself must not restart it. The data system
+// refreshes the fallback TTL instead and keeps consuming results from the same run.
+func TestFDv2DoesNotRestartFDv1FallbackOnDirective(t *testing.T) {
+	primary := newScriptedSynchronizer("primary")
+	fdv1 := newScriptedSynchronizer("fdv1")
+	system := makeSDKKeyTestFDv2WithFDv1Fallback(t, fdv1, primary)
+	system.defaultFDv1FallbackTTL = 200 * time.Millisecond
+	system.Start(make(chan struct{}))
+
+	primary.requireRun(t) <- fallbackDirective(subsystems.DataSynchronizerResult{State: interfaces.DataSourceStateInterrupted})
+	fdv1Run := fdv1.requireRun(t)
+
+	// Wait past the first TTL. The ten-second condition ticker does not fire in this time, so the
+	// fallback stays in effect.
+	time.Sleep(300 * time.Millisecond)
+	directiveSent := time.Now()
+	fdv1Run <- fallbackDirective(validResult)
+	assert.True(t, system.DataSourceStatusProvider().WaitFor(interfaces.DataSourceStateValid, time.Second))
+	fdv1.assertNoRun(t)
+	primary.assertNoRun(t)
+
+	// The data system still consumes results from the same run.
+	fdv1Run <- subsystems.DataSynchronizerResult{State: interfaces.DataSourceStateInterrupted}
+	require.Eventually(t, func() bool {
+		return system.DataSourceStatusProvider().GetStatus().State == interfaces.DataSourceStateInterrupted
+	}, time.Second, time.Millisecond)
+
+	require.NoError(t, system.Stop())
+	// The jittered TTL is at least half of the default TTL.
+	assert.False(t, system.synchronizers.fdv1FallbackUntil.Before(directiveSent.Add(100*time.Millisecond)),
+		"the directive should refresh the fallback TTL")
+}
+
+// A directive with an unexpected failure from the FDv1 fallback synchronizer parks it. No other
+// synchronizer starts, because the fallback is still in effect.
+func TestFDv2ParksFDv1FallbackOnDirectiveWithUnexpectedFailure(t *testing.T) {
+	primary := newScriptedSynchronizer("primary")
+	fdv1 := newScriptedSynchronizer("fdv1")
+	system := makeSDKKeyTestFDv2WithFDv1Fallback(t, fdv1, primary)
+	system.Start(make(chan struct{}))
+
+	primary.requireRun(t) <- fallbackDirective(subsystems.DataSynchronizerResult{State: interfaces.DataSourceStateInterrupted})
+	fdv1.requireRun(t) <- fallbackDirective(unauthorizedResult)
+
+	fdv1.assertNoRun(t)
+	primary.assertNoRun(t)
+
+	require.NoError(t, system.Stop())
+	fdv1Slot := system.synchronizers.slots[len(system.synchronizers.slots)-1]
+	require.True(t, fdv1Slot.isFDv1Fallback)
+	assert.False(t, fdv1Slot.parkedUntil.IsZero(), "the FDv1 fallback synchronizer should be parked")
+	assert.True(t, system.synchronizers.slots[0].excluded, "the fallback should still be in effect")
+}
+
+// A directive with an unexpected failure from an FDv2 synchronizer parks that synchronizer and
+// starts the FDv1 fallback synchronizer.
+func TestFDv2ParksFDv2SynchronizerOnDirectiveWithUnexpectedFailure(t *testing.T) {
+	primary := newScriptedSynchronizer("primary")
+	fdv1 := newScriptedSynchronizer("fdv1")
+	system := makeSDKKeyTestFDv2WithFDv1Fallback(t, fdv1, primary)
+	system.Start(make(chan struct{}))
+
+	primary.requireRun(t) <- fallbackDirective(unauthorizedResult)
+	fdv1.requireRun(t)
+
+	require.NoError(t, system.Stop())
+	assert.False(t, system.synchronizers.slots[0].parkedUntil.IsZero(), "the FDv2 synchronizer should be parked")
+}
+
+// After a key change, a directive with an unexpected failure does not park the FDv2 synchronizer.
+// The failure can come from the old key.
+func TestFDv2DoesNotParkFDv2SynchronizerOnDirectiveWithUnexpectedFailureAfterKeyChange(t *testing.T) {
+	primary := newScriptedSynchronizer("primary")
+	fdv1 := newScriptedSynchronizer("fdv1")
+	system := makeSDKKeyTestFDv2WithFDv1Fallback(t, fdv1, primary)
+	system.Start(make(chan struct{}))
+
+	primaryRun := primary.requireRun(t)
+	system.SDKKeyChanged()
+	requireKeyChangeTaken(t, system)
+	primaryRun <- fallbackDirective(unauthorizedResult)
+	fdv1.requireRun(t)
+
+	require.NoError(t, system.Stop())
+	assert.True(t, system.synchronizers.slots[0].parkedUntil.IsZero(), "the FDv2 synchronizer should not be parked")
+}

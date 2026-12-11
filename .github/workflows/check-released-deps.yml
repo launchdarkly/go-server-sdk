@@ -28,10 +28,10 @@ jobs:
   check-released-dependencies:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       # testservice/ is excluded: it is unpublished scaffolding with a
       # committed `replace => ../` of the SDK itself.
       - name: Verify go.mod references released LaunchDarkly component versions
-        uses: launchdarkly/gh-actions/actions/check-released-go-deps@check-released-go-deps-v0
+        uses: launchdarkly/gh-actions/actions/check-released-go-deps@check-released-go-deps/v0
         with:
           exclude: testservice/

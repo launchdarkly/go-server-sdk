@@ -2,6 +2,64 @@
 
 All notable changes to the LaunchDarkly Go SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [7.23.2](https://github.com/launchdarkly/go-server-sdk/compare/v7.23.1...v7.23.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* Classify HTTP errors from the FDv1 fallback synchronizer ([#527](https://github.com/launchdarkly/go-server-sdk/issues/527)) ([c728f99](https://github.com/launchdarkly/go-server-sdk/commit/c728f99b283491f1343874b3e2bde69c70d9cd6a))
+* Prevent the FDv1 fallback synchronizer from restarting in a tight loop when responses request FDv1 fallback ([#530](https://github.com/launchdarkly/go-server-sdk/issues/530)) ([49af20a](https://github.com/launchdarkly/go-server-sdk/commit/49af20a317634b759d5bf5fa38bb44bde46e2e4d))
+* Report malformed FDv1 fallback responses as invalid data ([#529](https://github.com/launchdarkly/go-server-sdk/issues/529)) ([6e16308](https://github.com/launchdarkly/go-server-sdk/commit/6e1630850d760ff7b1864461010c20c875dab8e3))
+* Reset stream reconnect backoff after a long-lived connection drops ([#526](https://github.com/launchdarkly/go-server-sdk/issues/526)) ([188e8ac](https://github.com/launchdarkly/go-server-sdk/commit/188e8ac91b1bc3cb6aff5e53441b03a1ec6720a3))
+* Resume polling updates after the SDK receives a malformed polling response ([fb8ee9a](https://github.com/launchdarkly/go-server-sdk/commit/fb8ee9ae52777088bdb775d9eb32ec7d338ec945))
+* Update go-ntlm-proxy-auth to v1.0.5, which uses upstream go-ntlmssp ([#538](https://github.com/launchdarkly/go-server-sdk/issues/538)) ([ccba39d](https://github.com/launchdarkly/go-server-sdk/commit/ccba39d670743ee6d7105471fff53053aa658e67))
+
+## [7.23.1](https://github.com/launchdarkly/go-server-sdk/compare/v7.23.0...v7.23.1) (2026-11-23)
+
+
+### Bug Fixes
+
+* Accept flag and segment data that sets an optional property to null ([#516](https://github.com/launchdarkly/go-server-sdk/issues/516)) ([9d3dddc](https://github.com/launchdarkly/go-server-sdk/commit/9d3dddce307066f64260d0222271d45b7e2a3147))
+* Drop TrackMetric events with a NaN or infinite metric value ([#520](https://github.com/launchdarkly/go-server-sdk/issues/520)) ([fb347ef](https://github.com/launchdarkly/go-server-sdk/commit/fb347ef383e2458d3d78666773595664cb2388b9))
+* Require Go 1.26 or later ([#522](https://github.com/launchdarkly/go-server-sdk/issues/522)) ([630388a](https://github.com/launchdarkly/go-server-sdk/commit/630388af906fa49dcbc8786046b80d9af5d7ce03))
+
+## [7.23.0](https://github.com/launchdarkly/go-server-sdk/compare/v7.22.0...v7.23.0) (2026-11-13)
+
+
+### Features
+
+* adopt the event-delivery cooldown ([#512](https://github.com/launchdarkly/go-server-sdk/issues/512)) ([276dfcc](https://github.com/launchdarkly/go-server-sdk/commit/276dfcc44010867d74f487433d2da20317e0bef3))
+
+
+### Bug Fixes
+
+* Give FDv1 fallback data no selector ([#511](https://github.com/launchdarkly/go-server-sdk/issues/511)) ([2006348](https://github.com/launchdarkly/go-server-sdk/commit/2006348a30ecbbfd07d6152a47e5fee6df26b5e6))
+* Reject override entries that are marked as deleted ([#510](https://github.com/launchdarkly/go-server-sdk/issues/510)) ([8b0e02d](https://github.com/launchdarkly/go-server-sdk/commit/8b0e02d7adb47d692f8c46faae4b4904184589b2))
+* Update go-server-sdk-evaluation to v3.2.1 ([#508](https://github.com/launchdarkly/go-server-sdk/issues/508)) ([733322c](https://github.com/launchdarkly/go-server-sdk/commit/733322c53634729eb8d267622b0242e0152370eb))
+
+## [7.22.0](https://github.com/launchdarkly/go-server-sdk/compare/v7.21.2...v7.22.0) (2026-11-06)
+
+
+### Features
+
+* Broadcast Off to FDv2 status listeners when the data system stops ([#505](https://github.com/launchdarkly/go-server-sdk/issues/505)) ([5c5b8ce](https://github.com/launchdarkly/go-server-sdk/commit/5c5b8ce4c49ac7aa9bdfac0340513cfe9cdbba68))
+* End an FDv1 fallback after a default TTL of one hour ([#499](https://github.com/launchdarkly/go-server-sdk/issues/499)) ([1f03a5f](https://github.com/launchdarkly/go-server-sdk/commit/1f03a5f1f4f8687459993ae4151ef0f713270b1a))
+* Park FDv2 synchronizers instead of retiring them on unexpected failures ([#489](https://github.com/launchdarkly/go-server-sdk/issues/489)) ([644253a](https://github.com/launchdarkly/go-server-sdk/commit/644253a1978e63792c794e282f91a0b78fb0e119))
+
+
+### Bug Fixes
+
+* Keep data from a store that is not initialized out of override evaluations and AllFlagsState, and report a store failure ([#491](https://github.com/launchdarkly/go-server-sdk/issues/491)) ([1005a1a](https://github.com/launchdarkly/go-server-sdk/commit/1005a1a9e52666517a35554d5855a21d1b5f3e52))
+* Keep the override marking when a migration flag serves an unrecognized stage ([#492](https://github.com/launchdarkly/go-server-sdk/issues/492)) ([9f9911f](https://github.com/launchdarkly/go-server-sdk/commit/9f9911f50e322afbb2d13439663bffee2d9d399a))
+* Leave StateSince alone when a synchronizer starts ([#502](https://github.com/launchdarkly/go-server-sdk/issues/502)) ([823b9aa](https://github.com/launchdarkly/go-server-sdk/commit/823b9aac2732d2cf569742e907ad81e9aec2afcb))
+* Make TestData ValueForAll return its value when targeting is off ([#507](https://github.com/launchdarkly/go-server-sdk/issues/507)) ([7300bc1](https://github.com/launchdarkly/go-server-sdk/commit/7300bc132be654a7f7f36efb83388721c3fbd2aa))
+* Park a synchronizer that reports Off or closes its results ([#500](https://github.com/launchdarkly/go-server-sdk/issues/500)) ([f6e9910](https://github.com/launchdarkly/go-server-sdk/commit/f6e9910adafa3588d7a8dcd8fc901f25fe8eb738))
+* Poll the override files when they cannot be watched ([#495](https://github.com/launchdarkly/go-server-sdk/issues/495)) ([170ad3b](https://github.com/launchdarkly/go-server-sdk/commit/170ad3bf90e75e65e81f9f995962a0cd101f142a))
+* Prevent a full status listener from hanging Close ([#498](https://github.com/launchdarkly/go-server-sdk/issues/498)) ([9efd570](https://github.com/launchdarkly/go-server-sdk/commit/9efd57041a5738f0480d4d32697a2012eb3cefcf))
+* Say that the data system retries after an unrecoverable HTTP error ([#501](https://github.com/launchdarkly/go-server-sdk/issues/501)) ([d4066cc](https://github.com/launchdarkly/go-server-sdk/commit/d4066cc8b79ad13833e5a2e05e02eeaac65d8755))
+* Treat a repeated override file path in a different case as a repeat on Windows ([#494](https://github.com/launchdarkly/go-server-sdk/issues/494)) ([eeb68d3](https://github.com/launchdarkly/go-server-sdk/commit/eeb68d380ca5f2bbe214fa88316bec69fa76033f))
+* Warn when offline mode skips the override source ([#493](https://github.com/launchdarkly/go-server-sdk/issues/493)) ([69bbe61](https://github.com/launchdarkly/go-server-sdk/commit/69bbe61f4e431b90788b59fac616d5933d925553))
+
 ## [7.21.2](https://github.com/launchdarkly/go-server-sdk/compare/v7.21.1...v7.21.2) (2026-10-28)
 
 

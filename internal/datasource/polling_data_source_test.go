@@ -77,7 +77,7 @@ func TestPollingProcessorRecoverableErrors(t *testing.T) {
 		t.Run(fmt.Sprintf("HTTP %d", statusCode), func(t *testing.T) {
 			testPollingProcessorRecoverableError(
 				t,
-				httpStatusError{Code: statusCode},
+				HTTPStatusError{Code: statusCode},
 				func(errorInfo interfaces.DataSourceErrorInfo) {
 					assert.Equal(t, interfaces.DataSourceErrorKindErrorResponse, errorInfo.Kind)
 					assert.Equal(t, statusCode, errorInfo.StatusCode)
@@ -100,7 +100,7 @@ func TestPollingProcessorRecoverableErrors(t *testing.T) {
 	t.Run("malformed data", func(t *testing.T) {
 		testPollingProcessorRecoverableError(
 			t,
-			malformedJSONError{innerError: errors.New("sorry")},
+			MalformedJSONError{Err: errors.New("sorry")},
 			func(errorInfo interfaces.DataSourceErrorInfo) {
 				assert.Equal(t, string(interfaces.DataSourceErrorKindInvalidData), string(errorInfo.Kind))
 				assert.Contains(t, errorInfo.Message, "sorry")
@@ -149,7 +149,7 @@ func TestPollingProcessorUnexpectedErrorsEngageExtendedRegimeAndKeepRetrying(t *
 		t.Run(fmt.Sprintf("HTTP %d", statusCode), func(t *testing.T) {
 			testPollingProcessorUnexpectedError(
 				t,
-				httpStatusError{Code: statusCode},
+				HTTPStatusError{Code: statusCode},
 				func(errorInfo interfaces.DataSourceErrorInfo) {
 					assert.Equal(t, interfaces.DataSourceErrorKindErrorResponse, errorInfo.Kind)
 					assert.Equal(t, statusCode, errorInfo.StatusCode)
@@ -221,7 +221,7 @@ func TestPollingResetsToNormalAfterTwoConsecutiveSuccesses(t *testing.T) {
 	// Sequence: fail (engages extended), succeed, succeed (triggers reset), then
 	// stay in normal regime. Followed by many placeholder successes so the loop
 	// doesn't block.
-	req.RequestAllRespCh <- mocks.RequestAllResponse{Err: httpStatusError{Code: 401}}
+	req.RequestAllRespCh <- mocks.RequestAllResponse{Err: HTTPStatusError{Code: 401}}
 	for i := 0; i < 10; i++ {
 		req.RequestAllRespCh <- mocks.RequestAllResponse{}
 	}

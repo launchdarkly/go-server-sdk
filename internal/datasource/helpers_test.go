@@ -12,7 +12,7 @@ import (
 )
 
 func TestHTTPStatusError(t *testing.T) {
-	error := httpStatusError{Message: "message", Code: 500}
+	error := HTTPStatusError{Message: "message", Code: 500}
 	assert.Equal(t, "message", error.Error())
 }
 

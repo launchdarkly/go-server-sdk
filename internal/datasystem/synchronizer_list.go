@@ -225,3 +225,14 @@ func (l *synchronizerList) maybeEndFDv1Fallback() bool {
 	l.fdv1FallbackUntil = time.Time{}
 	return true
 }
+
+// isCurrentFDv1Fallback returns true if the current slot is the FDv1 fallback slot.
+func (l *synchronizerList) isCurrentFDv1Fallback() bool {
+	return l.current >= 0 && l.slots[l.current].isFDv1Fallback
+}
+
+// extendFDv1Fallback sets the end of the FDv1 fallback to ttl from now. It does not change the
+// current slot or the excluded slots. Use it when a directive arrives while the fallback is in effect.
+func (l *synchronizerList) extendFDv1Fallback(ttl time.Duration) {
+	l.fdv1FallbackUntil = time.Now().Add(ttl)
+}

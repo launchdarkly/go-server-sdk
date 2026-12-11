@@ -25,6 +25,7 @@ type pollingRequester struct {
 	filterKey  string
 	headers    http.Header
 	loggers    ldlog.Loggers
+	cache      httpcache.Cache
 	// The options that the changesets use to deserialize flags and segments.
 	deserializeOptions datakinds.DeserializeOptions
 }
@@ -47,9 +48,10 @@ func newPollingRequester(
 		httpClient = context.GetHTTP().CreateHTTPClient()
 	}
 
+	cache := httpcache.NewMemoryCache()
 	modifiedClient := *httpClient
 	modifiedClient.Transport = &httpcache.Transport{
-		Cache:               httpcache.NewMemoryCache(),
+		Cache:               cache,
 		MarkCachedResponses: true,
 		Transport:           httpClient.Transport,
 	}
@@ -60,6 +62,7 @@ func newPollingRequester(
 		filterKey:  filterKey,
 		headers:    context.GetHTTP().DefaultHeaders,
 		loggers:    context.GetLogging().Loggers,
+		cache:      cache,
 
 		deserializeOptions: internal.DataKindDeserializeOptions(context),
 	}
@@ -76,18 +79,27 @@ func (r *pollingRequester) FilterKey() string {
 func (r *pollingRequester) Request(
 	ctx context.Context,
 	selector subsystems.Selector,
-) (*subsystems.ChangeSet, http.Header, error) {
+) (_ *subsystems.ChangeSet, _ http.Header, err error) {
 	if r.loggers.IsDebugEnabled() {
 		r.loggers.Debug("Polling LaunchDarkly for feature flag updates")
 	}
 
-	body, cached, headers, err := r.makeRequest(ctx, endpoints.PollingRequestV2Path, selector)
+	body, cached, headers, cacheKey, err := r.makeRequest(ctx, endpoints.PollingRequestV2Path, selector)
 	if err != nil {
 		return nil, headers, err
 	}
 	if cached {
 		return subsystems.NewChangeSetBuilder().NoChanges(), headers, nil
 	}
+
+	// If the response can't be processed, drop it from the HTTP cache. Otherwise its ETag would be
+	// sent on the next poll, and a 304 response would be reported as "no changes" even though we
+	// never applied this data.
+	defer func() {
+		if err != nil {
+			r.cache.Delete(cacheKey)
+		}
+	}()
 
 	var payload subsystems.PollingPayload
 	if err = json.Unmarshal(body, &payload); err != nil {
@@ -130,7 +142,15 @@ func (r *pollingRequester) Request(
 					return nil, headers, err
 				}
 				changeset, err := changeSet.Finish(selector)
-				return changeset, headers, err
+				if err != nil {
+					return nil, headers, err
+				}
+				// Decode the flag and segment objects now. The store can't apply a change set with a
+				// malformed object, so report it here, and the cache entry is dropped.
+				if _, err := changeset.Collections(); err != nil {
+					return nil, headers, malformedJSONError{err}
+				}
+				return changeset, headers, nil
 			}
 		}
 	}
@@ -142,14 +162,14 @@ func (r *pollingRequester) makeRequest(
 	ctx context.Context,
 	resource string,
 	selector subsystems.Selector,
-) ([]byte, bool, http.Header, error) {
+) ([]byte, bool, http.Header, string, error) {
 	req, reqErr := http.NewRequestWithContext(ctx, "GET", endpoints.AddPath(r.baseURI, resource), nil)
 	if reqErr != nil {
 		reqErr = fmt.Errorf(
 			"unable to create a poll request; this is not a network problem, most likely a bad base URI: %w",
 			reqErr,
 		)
-		return nil, false, nil, reqErr
+		return nil, false, nil, "", reqErr
 	}
 
 	params := url.Values{}
@@ -174,7 +194,7 @@ func (r *pollingRequester) makeRequest(
 	res, resErr := r.httpClient.Do(req)
 
 	if resErr != nil {
-		return nil, false, nil, resErr
+		return nil, false, nil, "", resErr
 	}
 
 	defer func() {
@@ -183,7 +203,7 @@ func (r *pollingRequester) makeRequest(
 	}()
 
 	if err := checkForHTTPError(res.StatusCode, res.Header, url); err != nil {
-		return nil, false, res.Header, err
+		return nil, false, res.Header, "", err
 	}
 
 	cached := res.Header.Get(httpcache.XFromCache) != ""
@@ -191,7 +211,9 @@ func (r *pollingRequester) makeRequest(
 	body, ioErr := io.ReadAll(res.Body)
 
 	if ioErr != nil {
-		return nil, false, res.Header, ioErr // COVERAGE: there is no way to simulate this condition in unit tests
+		return nil, false, res.Header, "", ioErr // COVERAGE: there is no way to simulate this condition in unit tests
 	}
-	return body, cached, res.Header, nil
+	// Return the URL of the last request. After a redirect, httpcache stores the response under
+	// that URL, not under the original one.
+	return body, cached, res.Header, res.Request.URL.String(), nil
 }

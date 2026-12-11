@@ -27,16 +27,21 @@ type PollingRequester struct {
 	filterKey  string
 	headers    http.Header
 	loggers    ldlog.Loggers
+	cache      httpcache.Cache
 	// The options that the requester uses to deserialize flags and segments.
 	deserializeOptions datakinds.DeserializeOptions
 }
 
-type malformedJSONError struct {
-	innerError error
+// MalformedJSONError reports that a polling response body is not valid JSON. The data source
+// reports this error with the INVALID_DATA error kind. This is for internal use only and should
+// not be relied upon by consumers.
+type MalformedJSONError struct {
+	// Err is the error from the JSON parser.
+	Err error
 }
 
-func (e malformedJSONError) Error() string {
-	return e.innerError.Error()
+func (e MalformedJSONError) Error() string {
+	return e.Err.Error()
 }
 
 // NewPollingRequester creates a new PollingRequester instance. This is for
@@ -51,9 +56,10 @@ func NewPollingRequester(
 		httpClient = context.GetHTTP().CreateHTTPClient()
 	}
 
+	cache := httpcache.NewMemoryCache()
 	modifiedClient := *httpClient
 	modifiedClient.Transport = &httpcache.Transport{
-		Cache:               httpcache.NewMemoryCache(),
+		Cache:               cache,
 		MarkCachedResponses: true,
 		Transport:           httpClient.Transport,
 	}
@@ -64,6 +70,7 @@ func NewPollingRequester(
 		filterKey:  filterKey,
 		headers:    context.GetHTTP().DefaultHeaders,
 		loggers:    context.GetLogging().Loggers,
+		cache:      cache,
 
 		deserializeOptions: internal.DataKindDeserializeOptions(context),
 	}
@@ -88,7 +95,7 @@ func (r *PollingRequester) Request() ([]ldstoretypes.Collection, bool, http.Head
 		r.loggers.Debug("Polling LaunchDarkly for feature flag updates")
 	}
 
-	body, cached, headers, err := r.makeRequest(endpoints.PollingRequestPath)
+	body, cached, headers, cacheKey, err := r.makeRequest(endpoints.PollingRequestPath)
 	if err != nil {
 		return nil, false, headers, err
 	}
@@ -99,19 +106,22 @@ func (r *PollingRequester) Request() ([]ldstoretypes.Collection, bool, http.Head
 	reader := jreader.NewReader(body)
 	data := parseAllStoreDataFromJSONReader(&reader, r.deserializeOptions)
 	if err := reader.Error(); err != nil {
-		return nil, false, headers, malformedJSONError{err}
+		// Drop the unusable response from the HTTP cache. Otherwise its ETag would be sent on the
+		// next poll, and a 304 response would be treated as cached data that was never applied.
+		r.cache.Delete(cacheKey)
+		return nil, false, headers, MalformedJSONError{err}
 	}
 	return data, cached, headers, nil
 }
 
-func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Header, error) {
+func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Header, string, error) {
 	req, reqErr := http.NewRequest("GET", endpoints.AddPath(r.baseURI, resource), nil)
 	if reqErr != nil {
 		reqErr = fmt.Errorf(
 			"unable to create a poll request; this is not a network problem, most likely a bad base URI: %w",
 			reqErr,
 		)
-		return nil, false, nil, reqErr
+		return nil, false, nil, "", reqErr
 	}
 	if r.filterKey != "" {
 		req.URL.RawQuery = url.Values{
@@ -126,7 +136,7 @@ func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Head
 	res, resErr := r.httpClient.Do(req)
 
 	if resErr != nil {
-		return nil, false, nil, resErr
+		return nil, false, nil, "", resErr
 	}
 
 	defer func() {
@@ -135,7 +145,7 @@ func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Head
 	}()
 
 	if err := checkForHTTPError(res.StatusCode, url); err != nil {
-		return nil, false, res.Header, err
+		return nil, false, res.Header, "", err
 	}
 
 	cached := res.Header.Get(httpcache.XFromCache) != ""
@@ -143,7 +153,9 @@ func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Head
 	body, ioErr := io.ReadAll(res.Body)
 
 	if ioErr != nil {
-		return nil, false, res.Header, ioErr // COVERAGE: there is no way to simulate this condition in unit tests
+		return nil, false, res.Header, "", ioErr // COVERAGE: there is no way to simulate this condition in unit tests
 	}
-	return body, cached, res.Header, nil
+	// Return the URL of the last request. After a redirect, httpcache stores the response under
+	// that URL, not under the original one.
+	return body, cached, res.Header, res.Request.URL.String(), nil
 }
