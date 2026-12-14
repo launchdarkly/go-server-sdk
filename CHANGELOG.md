@@ -2,6 +2,13 @@
 
 All notable changes to the LaunchDarkly Go SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [7.23.3](https://github.com/launchdarkly/go-server-sdk/compare/v7.23.2...v7.23.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* Prevent repeated index events when anonymous contexts are omitted ([#539](https://github.com/launchdarkly/go-server-sdk/issues/539)) ([249136a](https://github.com/launchdarkly/go-server-sdk/commit/249136a6cae55ec1013dfba5eec075d80fa23cdf))
+
 ## [7.23.2](https://github.com/launchdarkly/go-server-sdk/compare/v7.23.1...v7.23.2) (2026-12-09)
 
 
