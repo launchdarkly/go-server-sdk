@@ -530,7 +530,7 @@ The latest version of this SDK supports the ability to manage migrations or mode
 ## [6.0.0] - 2022-12-07
 The latest version of this SDK supports LaunchDarkly's new custom contexts feature. Contexts are an evolution of a previously-existing concept, "users." Contexts let you create targeting rules for feature flags based on a variety of different information, including attributes pertaining to users, organizations, devices, and more. You can even combine contexts to create "multi-contexts." 
 
-For detailed information about this version, please refer to the list below. For information on how to upgrade from the previous version, please read the [migration guide](https://docs.launchdarkly.com/sdk/server-side/go/migration-5-to-6).
+For detailed information about this version, please refer to the list below. For information on how to upgrade from the previous version, please read the [migration guide](https://launchdarkly.com/docs/sdk/server-side/go/migration-5-to-6?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=go_server_sdk&utm_content=go_server_sdk_changelog).
 
 ### Added:
 - In `go-sdk-common`, the new package `ldcontext` with the types `Context` and `Kind` defines the new context model.
@@ -853,7 +853,7 @@ Note: if you are using the LaunchDarkly Relay Proxy to forward events, update th
 - The `HTTPClientFactory` property in `Config` allows you to customize the HTTP client instances used by the SDK. This could be used, for instance, to support a type of proxy behavior that is not built into the Go standard library, or for compatibility with frameworks such as Google App Engine that require special networking configuration.
 
 ### Fixed:
-- When using a custom attribute for rollout bucketing, the SDK now treats numeric values the same regardless of whether they are stored as `int` or `float64`, as long as the actual value is an integer. This is necessary to ensure consistent behavior because of the default behavior of JSON encoding in Go, which causes all numbers to become `float64` if they have been marshaled to JSON and then unmarshaled. As described in [the documentation for this feature](https://docs.launchdarkly.com/home/flags/targeting-users#percentage-rollouts), any floating-point value that has a fractional component is still disallowed.
+- When using a custom attribute for rollout bucketing, the SDK now treats numeric values the same regardless of whether they are stored as `int` or `float64`, as long as the actual value is an integer. This is necessary to ensure consistent behavior because of the default behavior of JSON encoding in Go, which causes all numbers to become `float64` if they have been marshaled to JSON and then unmarshaled. As described in [the documentation for this feature](https://launchdarkly.com/docs/home/flags/target?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=go_server_sdk&utm_content=go_server_sdk_changelog#percentage-rollouts), any floating-point value that has a fractional component is still disallowed.
 
 ## [4.7.4] - 2019-05-06
 ### Fixed:
@@ -903,7 +903,7 @@ Since Go uses the repository name as part of the import path, to avoid breaking 
 
 ## [4.5.0] - 2018-11-14
 ### Added:
-- It is now possible to use DynamoDB or Consul as a persistent feature store, similar to the existing Redis integration. See the [`ldconsul`](https://godoc.org/gopkg.in/launchdarkly/go-server-sdk.v5/ldconsul) and [`lddynamodb`](https://godoc.org/gopkg.in/launchdarkly/go-server-sdk.v5/lddynamodb) subpackages, and the reference guide to ["Persistent data stores"](https://docs.launchdarkly.com/sdk/concepts/data-stores).
+- It is now possible to use DynamoDB or Consul as a persistent feature store, similar to the existing Redis integration. See the [`ldconsul`](https://godoc.org/gopkg.in/launchdarkly/go-server-sdk.v5/ldconsul) and [`lddynamodb`](https://godoc.org/gopkg.in/launchdarkly/go-server-sdk.v5/lddynamodb) subpackages, and the reference guide to ["Persistent data stores"](https://launchdarkly.com/docs/sdk/concepts/data-stores?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=go_server_sdk&utm_content=go_server_sdk_changelog).
 
 ## [4.4.0] - 2018-10-30
 ### Added:
@@ -955,7 +955,7 @@ The Go client now depends on the latest release of 1.0.0 of LaunchDarkly fork of
 ## [4.0.0] - 2018-05-10
 
 ### Changed
-- To reduce the network bandwidth used for analytics events, feature request events are now sent as counters rather than individual events, and user details are now sent only at intervals rather than in each event. These behaviors can be modified through the LaunchDarkly UI and with the new configuration option `InlineUsersInEvents`. For more details, read [Data Export](https://docs.launchdarkly.com/home/data-export).
+- To reduce the network bandwidth used for analytics events, feature request events are now sent as counters rather than individual events, and user details are now sent only at intervals rather than in each event. These behaviors can be modified through the LaunchDarkly UI and with the new configuration option `InlineUsersInEvents`. For more details, read [Data Export](https://launchdarkly.com/docs/integrations/data-export?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=go_server_sdk&utm_content=go_server_sdk_changelog).
 - When sending analytics events, if there is a connection error or an HTTP 5xx response, the client will try to send the events again one more time after a one-second delay.
 - The `Close` method on the client now conforms to the `io.Closer` interface.
 
