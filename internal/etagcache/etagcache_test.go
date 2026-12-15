@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -393,4 +395,114 @@ func TestRequestWithoutResultStillUsesETag(t *testing.T) {
 	}
 
 	assert.Equal(t, []string{"", etag}, server.ifNoneMatch)
+}
+
+// fixedDate is the Date the freshness tests' server sends, and the start of their fake clock.
+var fixedDate = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+func okAt(etag string, header map[string]string) http.HandlerFunc {
+	h := map[string]string{"Date": fixedDate.Format(http.TimeFormat)}
+	maps.Copy(h, header)
+	return ok(etag, h)
+}
+
+func newClientAt(now *time.Time) (*http.Client, *etagcache.Transport) {
+	client, transport := newClient(nil)
+	etagcache.SetClock(transport, func() time.Time { return *now })
+	return client, transport
+}
+
+func TestFreshResponseIsUsedWithoutRequest(t *testing.T) {
+	server := &scriptedServer{handlers: []http.HandlerFunc{
+		okAt(etag, map[string]string{"Cache-Control": "max-age=60", "X-Ld-Envid": "env-1"}),
+		status(304, nil),
+	}}
+	ts := httptest.NewServer(server)
+	defer ts.Close()
+	now := fixedDate.Add(30 * time.Second)
+	client, _ := newClientAt(&now)
+
+	get(t, client, ts.URL)
+	res, fresh := get(t, client, ts.URL)
+	now = fixedDate.Add(61 * time.Second)
+	_, stale := get(t, client, ts.URL)
+
+	assert.Equal(t, http.StatusNotModified, res.StatusCode)
+	assert.Equal(t, "env-1", res.Header.Get("X-Ld-Envid"))
+	assert.True(t, fresh.NotModified())
+	assert.True(t, stale.NotModified())
+	assert.Equal(t, []string{"", etag}, server.ifNoneMatch, "only the stale poll reaches the server")
+}
+
+func TestFreshnessFromExpires(t *testing.T) {
+	server := &scriptedServer{handlers: []http.HandlerFunc{
+		okAt(etag, map[string]string{"Expires": fixedDate.Add(time.Minute).Format(http.TimeFormat)}),
+		status(304, nil),
+	}}
+	ts := httptest.NewServer(server)
+	defer ts.Close()
+	now := fixedDate.Add(30 * time.Second)
+	client, _ := newClientAt(&now)
+
+	get(t, client, ts.URL)
+	get(t, client, ts.URL)
+	now = fixedDate.Add(2 * time.Minute)
+	get(t, client, ts.URL)
+
+	assert.Equal(t, []string{"", etag}, server.ifNoneMatch)
+}
+
+func TestNotFresh(t *testing.T) {
+	for name, tc := range map[string]struct {
+		response map[string]string
+		request  string
+	}{
+		"max-age=0 (LaunchDarkly's polling endpoints)": {response: map[string]string{"Cache-Control": "max-age=0"}},
+		"response no-cache":                            {response: map[string]string{"Cache-Control": "no-cache, max-age=60"}},
+		"request no-cache":                             {response: map[string]string{"Cache-Control": "max-age=60"}, request: "no-cache"},
+		"max-age overrides Expires": {response: map[string]string{
+			"Cache-Control": "max-age=0", "Expires": fixedDate.Add(time.Hour).Format(http.TimeFormat),
+		}},
+		"no lifetime": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := &scriptedServer{handlers: []http.HandlerFunc{okAt(etag, tc.response), status(304, nil)}}
+			ts := httptest.NewServer(server)
+			defer ts.Close()
+			now := fixedDate.Add(time.Second)
+			client, _ := newClientAt(&now)
+
+			get(t, client, ts.URL)
+			req, err := http.NewRequest(http.MethodGet, ts.URL, nil)
+			require.NoError(t, err)
+			if tc.request != "" {
+				req.Header.Set("Cache-Control", tc.request)
+			}
+			do(t, client, req)
+
+			assert.Equal(t, []string{"", etag}, server.ifNoneMatch)
+		})
+	}
+}
+
+func TestNotModifiedUpdatesStoredEntry(t *testing.T) {
+	// A 304 may carry a new ETag or changed headers. Later requests use them, and a later 304
+	// that leaves a header out gets the updated value. Hop-by-hop headers are not kept.
+	server := &scriptedServer{handlers: []http.HandlerFunc{
+		ok(`"a"`, map[string]string{"X-Ld-Envid": "env-1"}),
+		status(304, map[string]string{"ETag": `"b"`, "X-Ld-Envid": "env-2", "Keep-Alive": "timeout=5"}),
+		status(304, nil),
+	}}
+	ts := httptest.NewServer(server)
+	defer ts.Close()
+	client, _ := newClient(nil)
+
+	get(t, client, ts.URL)
+	get(t, client, ts.URL)
+	res, result := get(t, client, ts.URL)
+
+	assert.Equal(t, []string{"", `"a"`, `"b"`}, server.ifNoneMatch)
+	assert.True(t, result.NotModified())
+	assert.Equal(t, "env-2", res.Header.Get("X-Ld-Envid"))
+	assert.Empty(t, res.Header.Get("Keep-Alive"))
 }

@@ -1,18 +1,21 @@
 // Package etagcache provides the conditional-request handling used by the polling data sources.
 //
-// The polling endpoints send "Cache-Control: max-age=0", so a response can never be reused
-// without asking the server. All the SDK needs is to send back the ETag of the last good response
-// and treat a 304 Not Modified as "no changes". This package does that without storing response
-// bodies.
+// The SDK needs to send back the ETag of the last good response and treat a 304 Not Modified as
+// "no changes". It also skips the request while the last response is still fresh, as the
+// httpcache library this replaced did. LaunchDarkly's polling endpoints send
+// "Cache-Control: max-age=0", so in practice every poll asks the server. Callers never need the
+// stored body for either case, so this package does not keep it.
 package etagcache
 
 import (
 	"context"
 	"errors"
 	"io"
-	"maps"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 )
 
 type entry struct {
@@ -28,6 +31,11 @@ type entry struct {
 // It keeps one entry. Each poller has its own Transport and polls one URL at a time: an FDv2
 // poller only moves to a new basis URL after a 200, and does not request the old one again.
 //
+// While the stored response is fresh by its Cache-Control max-age, or by its Expires and Date
+// headers, a request for its URL is not sent, and the Transport answers with a 304 built from the
+// stored headers. A 304 from the server updates the stored entry with its headers, including a
+// new ETag.
+//
 // It works per hop, so after a redirect the entry is stored under the URL of the final request.
 // When a 304 arrives for the stored URL, the response headers are the stored ones overlaid with
 // those of the 304, because a 304 may leave out headers that callers read, such as the
@@ -37,6 +45,7 @@ type entry struct {
 // WithResult.
 type Transport struct {
 	base  http.RoundTripper
+	now   func() time.Time
 	mu    sync.Mutex
 	entry *entry
 }
@@ -69,7 +78,7 @@ func NewTransport(base http.RoundTripper) *Transport {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return &Transport{base: base}
+	return &Transport{base: base, now: time.Now}
 }
 
 // RoundTrip implements http.RoundTripper.
@@ -81,6 +90,22 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	stored := t.get(key)
+	if stored != nil && stored.fresh(t.now(), req.Header) {
+		if result != nil {
+			result.notModified = true
+		}
+		return &http.Response{
+			Status:     "304 Not Modified",
+			StatusCode: http.StatusNotModified,
+			Proto:      "HTTP/1.1",
+			ProtoMajor: 1,
+			ProtoMinor: 1,
+			Header:     stored.header.Clone(),
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	}
+
 	// The Transport owns If-None-Match, so that a 304 can only be an answer to the stored ETag.
 	if req.Header.Get("If-None-Match") != "" || (stored != nil && stored.etag != "") {
 		req = req.Clone(req.Context())
@@ -103,12 +128,17 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		res.Body = &storeAtEOF{ReadCloser: res.Body, store: func() { t.set(e) }}
 	case http.StatusNotModified:
 		if stored != nil {
+			// Update the entry with the 304's headers, as RFC 9111 section 4.3.4 describes, so that a
+			// new ETag or Date is used from now on.
 			header := stored.header.Clone()
 			if header == nil {
 				header = http.Header{}
 			}
-			maps.Copy(header, res.Header)
-			res.Header = header
+			for _, name := range endToEndHeaders(res.Header) {
+				header[name] = res.Header[name]
+			}
+			t.set(&entry{key: key, etag: header.Get("ETag"), header: header})
+			res.Header = header.Clone()
 			if result != nil {
 				result.notModified = true
 			}
@@ -168,4 +198,72 @@ func (b *storeAtEOF) Read(p []byte) (int, error) {
 		}
 	}
 	return n, err
+}
+
+// fresh reports whether the stored response can be used without asking the server, by the same
+// rules as the httpcache library this replaced: a no-cache directive in the request or response
+// means no, a response max-age overrides Expires, and the age is measured from the Date header.
+func (e *entry) fresh(now time.Time, reqHeader http.Header) bool {
+	reqCC := parseCacheControl(reqHeader)
+	resCC := parseCacheControl(e.header)
+	if _, ok := reqCC["no-cache"]; ok {
+		return false
+	}
+	if _, ok := resCC["no-cache"]; ok {
+		return false
+	}
+	date, err := http.ParseTime(e.header.Get("Date"))
+	if err != nil {
+		return false
+	}
+	var lifetime time.Duration
+	if maxAge, ok := resCC["max-age"]; ok {
+		lifetime = seconds(maxAge)
+	} else if expires, err := http.ParseTime(e.header.Get("Expires")); err == nil {
+		lifetime = expires.Sub(date)
+	}
+	if maxAge, ok := reqCC["max-age"]; ok {
+		lifetime = seconds(maxAge)
+	}
+	return lifetime > now.Sub(date)
+}
+
+func seconds(s string) time.Duration {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return time.Duration(n) * time.Second
+}
+
+func parseCacheControl(h http.Header) map[string]string {
+	cc := map[string]string{}
+	for _, part := range strings.Split(h.Get("Cache-Control"), ",") {
+		name, value, _ := strings.Cut(strings.TrimSpace(part), "=")
+		if name != "" {
+			cc[strings.ToLower(name)] = strings.Trim(value, `"`)
+		}
+	}
+	return cc
+}
+
+// endToEndHeaders returns the names of the headers in h that are not hop-by-hop, so that only
+// those are copied from a 304 into the stored entry.
+func endToEndHeaders(h http.Header) []string {
+	hopByHop := map[string]bool{
+		"Connection": true, "Keep-Alive": true, "Proxy-Authenticate": true, "Proxy-Authorization": true,
+		"Te": true, "Trailer": true, "Trailers": true, "Transfer-Encoding": true, "Upgrade": true,
+	}
+	for _, name := range strings.Split(h.Get("Connection"), ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			hopByHop[http.CanonicalHeaderKey(name)] = true
+		}
+	}
+	var names []string
+	for name := range h {
+		if !hopByHop[name] {
+			names = append(names, name)
+		}
+	}
+	return names
 }
