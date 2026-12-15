@@ -2,6 +2,7 @@ package etagcache_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -253,6 +254,48 @@ func TestBodyReadErrorStoresNothing(t *testing.T) {
 	_, result := get(t, client, ts.URL)
 
 	assert.Equal(t, []string{"", ""}, server.ifNoneMatch)
+	assert.False(t, result.NotModified())
+}
+
+// failThenEOF fails its first read and returns EOF after that, as a custom transport's body
+// may.
+type failThenEOF struct{ failed bool }
+
+func (b *failThenEOF) Read([]byte) (int, error) {
+	if !b.failed {
+		b.failed = true
+		return 0, errors.New("connection reset")
+	}
+	return 0, io.EOF
+}
+
+func (b *failThenEOF) Close() error { return nil }
+
+func TestBodyErrorThenEOFStoresNothing(t *testing.T) {
+	requests := 0
+	var ifNoneMatch []string
+	base := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		ifNoneMatch = append(ifNoneMatch, req.Header.Get("If-None-Match"))
+		if requests == 1 {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Etag": {etag}},
+				Body: &failThenEOF{}, Request: req}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotModified, Header: http.Header{}, Body: http.NoBody,
+			Request: req}, nil
+	})
+	client, _ := newClient(base)
+
+	res, err := client.Get("http://example.invalid/")
+	require.NoError(t, err)
+	_, readErr := io.ReadAll(res.Body)
+	require.Error(t, readErr)
+	// Drain the rest, as the pollers do before closing.
+	_, _ = io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	_, result := get(t, client, "http://example.invalid/")
+
+	assert.Equal(t, []string{"", ""}, ifNoneMatch)
 	assert.False(t, result.NotModified())
 }
 

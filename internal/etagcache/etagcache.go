@@ -150,17 +150,22 @@ func (t *Transport) forget(key string) {
 	}
 }
 
-// storeAtEOF calls store the first time a read of the body reaches the end.
+// storeAtEOF calls store the first time a read of the body reaches the end, unless an earlier
+// read failed. A body may return an error and then EOF on a later read, such as the callers' drain
+// before closing; the caller never got the data in that case.
 type storeAtEOF struct {
 	io.ReadCloser
 	store func()
-	once  sync.Once
+	done  bool
 }
 
 func (b *storeAtEOF) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if errors.Is(err, io.EOF) {
-		b.once.Do(b.store)
+	if err != nil && !b.done {
+		b.done = true
+		if errors.Is(err, io.EOF) {
+			b.store()
+		}
 	}
 	return n, err
 }
