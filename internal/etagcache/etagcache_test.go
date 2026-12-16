@@ -434,6 +434,26 @@ func TestFreshResponseIsUsedWithoutRequest(t *testing.T) {
 	assert.Equal(t, []string{"", etag}, server.ifNoneMatch, "only the stale poll reaches the server")
 }
 
+func TestFreshWithinRequestMaxAge(t *testing.T) {
+	server := &scriptedServer{handlers: []http.HandlerFunc{
+		okAt(etag, map[string]string{"Cache-Control": "max-age=60"}),
+		status(304, nil),
+	}}
+	ts := httptest.NewServer(server)
+	defer ts.Close()
+	now := fixedDate.Add(10 * time.Second)
+	client, _ := newClientAt(&now)
+
+	get(t, client, ts.URL)
+	req, err := http.NewRequest(http.MethodGet, ts.URL, nil)
+	require.NoError(t, err)
+	req.Header.Set("Cache-Control", "max-age=30")
+	_, result := do(t, client, req)
+
+	assert.True(t, result.NotModified())
+	assert.Equal(t, []string{""}, server.ifNoneMatch, "the fresh poll does not reach the server")
+}
+
 func TestFreshnessFromExpires(t *testing.T) {
 	server := &scriptedServer{handlers: []http.HandlerFunc{
 		okAt(etag, map[string]string{"Expires": fixedDate.Add(time.Minute).Format(http.TimeFormat)}),
@@ -464,6 +484,12 @@ func TestNotFresh(t *testing.T) {
 			"Cache-Control": "max-age=0", "Expires": fixedDate.Add(time.Hour).Format(http.TimeFormat),
 		}},
 		"no lifetime": {},
+		"request max-age does not extend the lifetime": {
+			response: map[string]string{"Cache-Control": "max-age=0"}, request: "max-age=3600",
+		},
+		"request max-age shorter than the age": {
+			response: map[string]string{"Cache-Control": "max-age=60"}, request: "max-age=1",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := &scriptedServer{handlers: []http.HandlerFunc{okAt(etag, tc.response), status(304, nil)}}

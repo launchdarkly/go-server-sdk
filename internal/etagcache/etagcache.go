@@ -203,6 +203,8 @@ func (b *storeAtEOF) Read(p []byte) (int, error) {
 // fresh reports whether the stored response can be used without asking the server, by the same
 // rules as the httpcache library this replaced: a no-cache directive in the request or response
 // means no, a response max-age overrides Expires, and the age is measured from the Date header.
+// One rule differs: httpcache let a request max-age replace the response's lifetime, so a longer
+// one made a stale response fresh. Here it only limits the age, as RFC 9111 §5.2.1.1 says.
 func (e *entry) fresh(now time.Time, reqHeader http.Header) bool {
 	reqCC := parseCacheControl(reqHeader)
 	resCC := parseCacheControl(e.header)
@@ -222,10 +224,11 @@ func (e *entry) fresh(now time.Time, reqHeader http.Header) bool {
 	} else if expires, err := http.ParseTime(e.header.Get("Expires")); err == nil {
 		lifetime = expires.Sub(date)
 	}
-	if maxAge, ok := reqCC["max-age"]; ok {
-		lifetime = seconds(maxAge)
+	age := now.Sub(date)
+	if maxAge, ok := reqCC["max-age"]; ok && seconds(maxAge) <= age {
+		return false
 	}
-	return lifetime > now.Sub(date)
+	return lifetime > age
 }
 
 func seconds(s string) time.Duration {
