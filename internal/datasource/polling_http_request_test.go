@@ -9,8 +9,8 @@ import (
 	"github.com/launchdarkly/go-sdk-common/v3/ldlogtest"
 	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 	"github.com/launchdarkly/go-server-sdk-evaluation/v3/ldbuilders"
-	"github.com/launchdarkly/go-server-sdk/v7/internal/etagcache/etagcachetest"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest"
+	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest/etagtest"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems"
 	"github.com/launchdarkly/go-server-sdk/v7/testhelpers/ldservices"
 
@@ -283,10 +283,10 @@ func TestRequestorImplDoesNotCacheMalformedResponse(t *testing.T) {
 }
 
 func TestRequestorImplConditionalRequests(t *testing.T) {
-	etagcachetest.Run(t, etagcachetest.Target{
+	etagtest.Run(t, etagtest.Target{
 		ValidBody:     []byte(`{"flags":{},"segments":{}}`),
 		MalformedBody: []byte(`{"flags":`),
-		New: func(_ *testing.T, baseURI string, httpClient *http.Client) etagcachetest.Poller {
+		New: func(_ *testing.T, baseURI string, httpClient *http.Client) etagtest.Poller {
 			return fdv1Poller{NewPollingRequester(sharedtest.BasicClientContext(), httpClient, baseURI, "")}
 		},
 	})

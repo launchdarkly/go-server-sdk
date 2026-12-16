@@ -1,8 +1,8 @@
-// Package etagcachetest runs the same conditional-request scenarios against each polling
+// Package etagtest runs the same conditional-request scenarios against each polling
 // requester, so that the FDv1 and FDv2 pollers handle ETags and 304 responses the same way.
 //
 // No non-test code may import this package.
-package etagcachetest
+package etagtest
 
 import (
 	"net/http"
@@ -34,8 +34,10 @@ type Target struct {
 }
 
 const (
-	etag       = `W/"abc123"`
-	etagHeader = "ETag"
+	etag         = `W/"abc123"`
+	etagHeader   = "ETag"
+	envIDHeader  = "X-Ld-Envid"
+	updatedEnvID = "env-2"
 )
 
 type step struct {
@@ -44,6 +46,9 @@ type step struct {
 	wantIfNoneMatch string
 	wantNotModified bool
 	wantErr         bool
+	// wantEnvID, if set, is the X-LD-EnvID header a 304 must report. By default it is the one
+	// from the last 200.
+	wantEnvID string
 }
 
 type scenario struct {
@@ -136,8 +141,23 @@ func scenarios() []scenario {
 			name: "304 keeps the headers of the stored response",
 			steps: func(target Target) []step {
 				return []step{
-					{handler: valid(target, map[string]string{"X-Ld-Envid": "env-1"})},
+					{handler: valid(target, map[string]string{envIDHeader: "env-1"})},
 					{handler: notModified(), wantIfNoneMatch: etag, wantNotModified: true},
+				}
+			},
+		},
+		{
+			name: "304 with a new ETag replaces the stored one",
+			steps: func(target Target) []step {
+				return []step{
+					{handler: valid(target, map[string]string{envIDHeader: "env-1"})},
+					{
+						handler: respond(http.StatusNotModified, nil, map[string]string{
+							etagHeader: `"new"`, envIDHeader: updatedEnvID,
+						}),
+						wantIfNoneMatch: etag, wantNotModified: true, wantEnvID: updatedEnvID,
+					},
+					{handler: notModified(), wantIfNoneMatch: `"new"`, wantNotModified: true, wantEnvID: updatedEnvID},
 				}
 			},
 		},
@@ -199,10 +219,13 @@ func Run(t *testing.T, target Target) {
 				} else {
 					assert.NoError(t, err, "step %d", i)
 				}
+				if s.wantEnvID != "" {
+					lastEnvID = s.wantEnvID
+				}
 				if s.wantNotModified {
-					assert.Equal(t, lastEnvID, header.Get("X-Ld-Envid"), "step %d stored headers", i)
+					assert.Equal(t, lastEnvID, header.Get(envIDHeader), "step %d stored headers", i)
 				} else if header != nil {
-					lastEnvID = header.Get("X-Ld-Envid")
+					lastEnvID = header.Get(envIDHeader)
 				}
 			}
 		})

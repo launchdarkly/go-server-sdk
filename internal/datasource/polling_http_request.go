@@ -1,7 +1,6 @@
 package datasource
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 	"github.com/launchdarkly/go-server-sdk/v7/internal"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/datakinds"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/endpoints"
-	"github.com/launchdarkly/go-server-sdk/v7/internal/etagcache"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems/ldstoretypes"
 
@@ -27,9 +25,13 @@ type PollingRequester struct {
 	filterKey  string
 	headers    http.Header
 	loggers    ldlog.Loggers
-	etags      *etagcache.Transport
 	// The options that the requester uses to deserialize flags and segments.
 	deserializeOptions datakinds.DeserializeOptions
+
+	// lastHeader holds the headers of the response whose data was last applied, or nil if there
+	// is none. Its ETag is sent with the next request, so that the server can answer 304 if
+	// nothing has changed.
+	lastHeader http.Header
 }
 
 // MalformedJSONError reports that a polling response body is not valid JSON. The data source
@@ -56,17 +58,12 @@ func NewPollingRequester(
 		httpClient = context.GetHTTP().CreateHTTPClient()
 	}
 
-	etags := etagcache.NewTransport(httpClient.Transport)
-	modifiedClient := *httpClient
-	modifiedClient.Transport = etags
-
 	return &PollingRequester{
-		httpClient: &modifiedClient,
+		httpClient: httpClient,
 		baseURI:    baseURI,
 		filterKey:  filterKey,
 		headers:    context.GetHTTP().DefaultHeaders,
 		loggers:    context.GetLogging().Loggers,
-		etags:      etags,
 
 		deserializeOptions: internal.DataKindDeserializeOptions(context),
 	}
@@ -92,7 +89,7 @@ func (r *PollingRequester) Request() ([]ldstoretypes.Collection, bool, http.Head
 		r.loggers.Debug("Polling LaunchDarkly for feature flag updates")
 	}
 
-	body, cached, headers, result, err := r.makeRequest(endpoints.PollingRequestPath)
+	body, cached, headers, err := r.makeRequest(endpoints.PollingRequestPath)
 	if err != nil {
 		return nil, false, headers, err
 	}
@@ -103,23 +100,23 @@ func (r *PollingRequester) Request() ([]ldstoretypes.Collection, bool, http.Head
 	reader := jreader.NewReader(body)
 	data := parseAllStoreDataFromJSONReader(&reader, r.deserializeOptions)
 	if err := reader.Error(); err != nil {
-		// Forget the unusable response's ETag. Otherwise it would be sent on the next poll, and a
-		// 304 response would be treated as "no changes" to data that was never applied.
-		r.etags.Forget(result)
+		// Forget the stored ETag too. A 304 would mean the data hasn't changed since this response,
+		// and this response's data was never applied.
+		r.lastHeader = nil
 		return nil, false, headers, MalformedJSONError{err}
 	}
+	r.lastHeader = headers.Clone()
 	return data, cached, headers, nil
 }
 
-func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Header, *etagcache.Result, error) {
-	ctx, result := etagcache.WithResult(context.Background())
-	req, reqErr := http.NewRequestWithContext(ctx, "GET", endpoints.AddPath(r.baseURI, resource), nil)
+func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Header, error) {
+	req, reqErr := http.NewRequest("GET", endpoints.AddPath(r.baseURI, resource), nil)
 	if reqErr != nil {
 		reqErr = fmt.Errorf(
 			"unable to create a poll request; this is not a network problem, most likely a bad base URI: %w",
 			reqErr,
 		)
-		return nil, false, nil, nil, reqErr
+		return nil, false, nil, reqErr
 	}
 	if r.filterKey != "" {
 		req.URL.RawQuery = url.Values{
@@ -130,11 +127,14 @@ func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Head
 	if r.headers != nil {
 		req.Header = maps.Clone(r.headers)
 	}
+	if etag := r.lastHeader.Get("ETag"); etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 
 	res, resErr := r.httpClient.Do(req)
 
 	if resErr != nil {
-		return nil, false, nil, nil, resErr
+		return nil, false, nil, resErr
 	}
 
 	defer func() {
@@ -142,18 +142,21 @@ func (r *PollingRequester) makeRequest(resource string) ([]byte, bool, http.Head
 		_ = res.Body.Close()
 	}()
 
-	if result.NotModified() {
-		return nil, true, res.Header, result, nil
+	if res.StatusCode == http.StatusNotModified && r.lastHeader != nil {
+		// A 304 carries only the headers that changed, so report them on top of the stored ones.
+		maps.Copy(r.lastHeader, res.Header)
+		return nil, true, r.lastHeader.Clone(), nil
 	}
 
 	if err := checkForHTTPError(res.StatusCode, url); err != nil {
-		return nil, false, res.Header, result, err
+		r.lastHeader = nil
+		return nil, false, res.Header, err
 	}
 
 	body, ioErr := io.ReadAll(res.Body)
 
 	if ioErr != nil {
-		return nil, false, res.Header, result, ioErr
+		return nil, false, res.Header, ioErr
 	}
-	return body, false, res.Header, result, nil
+	return body, false, res.Header, nil
 }

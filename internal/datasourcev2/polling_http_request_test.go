@@ -11,8 +11,8 @@ import (
 	"github.com/launchdarkly/go-sdk-common/v3/ldlogtest"
 	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 	"github.com/launchdarkly/go-server-sdk-evaluation/v3/ldbuilders"
-	"github.com/launchdarkly/go-server-sdk/v7/internal/etagcache/etagcachetest"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest"
+	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest/etagtest"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems"
 	"github.com/launchdarkly/go-server-sdk/v7/testhelpers/ldservices"
 	"github.com/launchdarkly/go-server-sdk/v7/testhelpers/ldservicesv2"
@@ -346,10 +346,10 @@ func TestV2RequestorImplConditionalRequests(t *testing.T) {
 	payload := ldservicesv2.NewServerSDKData().Flags(flag).ToInitializerPayload(subsystems.NewSelector("state", 1))
 	validBody, err := json.Marshal(payload)
 	require.NoError(t, err)
-	etagcachetest.Run(t, etagcachetest.Target{
+	etagtest.Run(t, etagtest.Target{
 		ValidBody:     validBody,
 		MalformedBody: []byte(`{"events":`),
-		New: func(_ *testing.T, baseURI string, httpClient *http.Client) etagcachetest.Poller {
+		New: func(_ *testing.T, baseURI string, httpClient *http.Client) etagtest.Poller {
 			return fdv2Poller{newPollingRequester(sharedtest.BasicClientContext(), httpClient, baseURI, "")}
 		},
 	})
