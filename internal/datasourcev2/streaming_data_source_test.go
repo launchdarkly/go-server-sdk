@@ -131,6 +131,44 @@ func TestStreamingProcessorAppendsBasisParameter(t *testing.T) {
 	})
 }
 
+func TestStreamingProcessorDropsBasisParameterAfterSelectorIsCleared(t *testing.T) {
+	// eventsource passes the previous connection's query parameters to the dynamic
+	// query callback, so a basis sent once stays on the URL unless the callback
+	// removes it. A 503 is recoverable, so the stream keeps reconnecting.
+	ds := mocks.NewMockDataSelector(subsystems.NewSelector("real-state", 1))
+	handler, requestsCh := httphelpers.RecordingHandler(httphelpers.HandlerWithStatus(503))
+	httphelpers.WithServer(handler, func(ts *httptest.Server) {
+		sp := NewStreamProcessor(
+			sharedtest.BasicClientContext(),
+			datasource.StreamConfig{
+				URI:                   ts.URL,
+				FilterKey:             "filter-value",
+				InitialReconnectDelay: time.Millisecond,
+			},
+		)
+		defer sp.Close()
+		sp.Sync(ds)
+
+		// RecordingHandler blocks until each request is read, so the selector
+		// changes before the stream's next connection attempt.
+		r0 := <-requestsCh
+		assert.Equal(t, "real-state", r0.Request.URL.Query().Get("basis"))
+
+		ds.SetSelector(subsystems.NoSelector())
+
+		for i := 1; i <= 2; i++ {
+			r := <-requestsCh
+			assert.False(t, r.Request.URL.Query().Has("basis"), "connection %d sent basis %q", i, r.Request.URL.Query().Get("basis"))
+			assert.Equal(t, "filter-value", r.Request.URL.Query().Get("filter"))
+		}
+
+		ds.SetSelector(subsystems.NewSelector("new-state", 2))
+
+		r := <-requestsCh
+		assert.Equal(t, "new-state", r.Request.URL.Query().Get("basis"))
+	})
+}
+
 func TestStreamingProcessorCanMakeSuccessfulRequest(t *testing.T) {
 	data := ldservicesv2.NewServerSDKData().Flags(alwaysTrueFlag)
 	protocol := ldservicesv2.NewStreamingProtocol().
