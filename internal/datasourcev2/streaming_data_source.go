@@ -466,8 +466,12 @@ func (sp *StreamProcessor) subscribe(ds subsystems.DataSelector, resultChan chan
 
 	stream, err := es.SubscribeWithRequestAndOptions(req,
 		es.StreamOptionDynamicQueryParams(func(existing url.Values) url.Values {
+			// existing holds the previous connection's parameters, so a basis sent
+			// before the selector was cleared must be removed here.
 			if selector := ds.Selector(); selector.IsDefined() {
 				existing.Set("basis", selector.State())
+			} else {
+				existing.Del("basis")
 			}
 
 			return existing
