@@ -136,8 +136,36 @@ func TestStreamingProcessorDropsBasisParameterAfterSelectorIsCleared(t *testing.
 	// query callback, so a basis sent once stays on the URL unless the callback
 	// removes it. A 503 is recoverable, so the stream keeps reconnecting.
 	ds := mocks.NewMockDataSelector(subsystems.NewSelector("real-state", 1))
-	handler, requestsCh := httphelpers.RecordingHandler(httphelpers.HandlerWithStatus(503))
+
+	// The handler holds each request until the test releases it. The test can then
+	// change the selector before the stream gets the 503 and schedules a reconnect.
+	requestsCh := make(chan *http.Request)
+	releaseCh := make(chan struct{})
+	done := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case requestsCh <- r:
+		case <-done:
+			return
+		}
+		select {
+		case <-releaseCh:
+		case <-done:
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	nextRequest := func() *http.Request {
+		select {
+		case r := <-requestsCh:
+			return r
+		case <-time.After(time.Second * 5):
+			require.FailNow(t, "timed out waiting for a stream request")
+			return nil
+		}
+	}
 	httphelpers.WithServer(handler, func(ts *httptest.Server) {
+		defer close(done)
 		sp := NewStreamProcessor(
 			sharedtest.BasicClientContext(),
 			datasource.StreamConfig{
@@ -149,23 +177,23 @@ func TestStreamingProcessorDropsBasisParameterAfterSelectorIsCleared(t *testing.
 		defer sp.Close()
 		sp.Sync(ds)
 
-		// RecordingHandler blocks until each request is read, so the selector
-		// changes before the stream's next connection attempt.
-		r0 := <-requestsCh
-		assert.Equal(t, "real-state", r0.Request.URL.Query().Get("basis"))
-
+		r0 := nextRequest()
+		assert.Equal(t, "real-state", r0.URL.Query().Get("basis"))
 		ds.SetSelector(subsystems.NoSelector())
+		releaseCh <- struct{}{}
 
 		for i := 1; i <= 2; i++ {
-			r := <-requestsCh
-			assert.False(t, r.Request.URL.Query().Has("basis"), "connection %d sent basis %q", i, r.Request.URL.Query().Get("basis"))
-			assert.Equal(t, "filter-value", r.Request.URL.Query().Get("filter"))
+			r := nextRequest()
+			assert.False(t, r.URL.Query().Has("basis"), "connection %d sent basis %q", i, r.URL.Query().Get("basis"))
+			assert.Equal(t, "filter-value", r.URL.Query().Get("filter"))
+			if i == 2 {
+				ds.SetSelector(subsystems.NewSelector("new-state", 2))
+			}
+			releaseCh <- struct{}{}
 		}
 
-		ds.SetSelector(subsystems.NewSelector("new-state", 2))
-
-		r := <-requestsCh
-		assert.Equal(t, "new-state", r.Request.URL.Query().Get("basis"))
+		r := nextRequest()
+		assert.Equal(t, "new-state", r.URL.Query().Get("basis"))
 	})
 }
 
