@@ -202,6 +202,16 @@ func (l *synchronizerList) hasFDv1Fallback() bool {
 	return l.hasFDv1
 }
 
+// hasFDv2Synchronizers returns true if the list contains at least one FDv2 synchronizer slot.
+func (l *synchronizerList) hasFDv2Synchronizers() bool {
+	for i := range l.slots {
+		if !l.slots[i].isFDv1Fallback {
+			return true
+		}
+	}
+	return false
+}
+
 // fallBackToFDv1 excludes every FDv2 slot and includes the FDv1 fallback slot until ttl elapses.
 // It also clears the current slot, so the next call to next selects the FDv1 fallback slot. Any
 // park on the FDv1 fallback slot stays in force.

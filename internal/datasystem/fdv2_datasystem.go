@@ -253,7 +253,13 @@ func (f *FDv2) launchTask(task func()) {
 func (f *FDv2) run(ctx context.Context, closeWhenReady chan struct{}) {
 	f.UpdateStatus(interfaces.DataSourceStateInitializing, interfaces.DataSourceErrorInfo{})
 
-	if fallback, errorInfo := f.runInitializers(ctx, closeWhenReady); fallback {
+	fallback, errorInfo := f.runInitializers(ctx, closeWhenReady)
+	switch {
+	case fallback && !f.synchronizers.hasFDv2Synchronizers():
+		// The FDv1 fallback replaces the FDv2 synchronizers for a time. With no FDv2 synchronizer, the
+		// data system ignores the directive and continues as if no synchronizer is configured.
+		f.loggers.Warn("Initializer requested FDv1 fallback, but no FDv2 synchronizer is configured; not falling back")
+	case fallback:
 		ttl := jittered(f.defaultFDv1FallbackTTL)
 		if f.synchronizers.hasFDv1Fallback() {
 			f.loggers.Warnf("Falling back to FDv1 protocol, retrying the configured synchronizers in %s", ttl)

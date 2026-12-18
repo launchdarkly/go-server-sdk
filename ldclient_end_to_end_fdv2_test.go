@@ -125,7 +125,8 @@ func TestFDV2CanFallBackToV1(t *testing.T) {
 
 // When an initializer requests FDv1 fallback but no FDv1 fallback is configured, the data source
 // status must transition to Interrupted rather than staying stuck at Initializing. This mirrors the
-// synchronizer-triggered path when no FDv1 fallback is configured.
+// synchronizer-triggered path when no FDv1 fallback is configured. The FDv2 synchronizer must not
+// start while the fallback is in effect.
 func TestFDV2InitializerFallbackWithoutFDv1FallbackTransitionsToInterrupted(t *testing.T) {
 	header := http.Header{
 		"X-LD-FD-Fallback": []string{"true"},
@@ -135,13 +136,13 @@ func TestFDV2InitializerFallbackWithoutFDv1FallbackTransitionsToInterrupted(t *t
 	httphelpers.WithServer(handler, func(server *httptest.Server) {
 		logCapture := ldlogtest.NewMockLog()
 
-		// Custom data system: a polling initializer, no synchronizers, no FDv1 fallback.
+		// Custom data system: a polling initializer, a polling synchronizer, no FDv1 fallback.
 		config := Config{
 			Events:  ldcomponents.NoEvents(),
 			Logging: ldcomponents.Logging().Loggers(logCapture.Loggers),
-			DataSystem: ldcomponents.DataSystem().Custom().Initializers(
-				ldcomponents.PollingDataSourceV2().BaseURI(server.URL).AsInitializer(),
-			),
+			DataSystem: ldcomponents.DataSystem().Custom().
+				Initializers(ldcomponents.PollingDataSourceV2().BaseURI(server.URL).AsInitializer()).
+				Synchronizers(ldcomponents.PollingDataSourceV2().BaseURI(server.URL)),
 		}
 
 		// The fallback brings no data, so the client does not become ready before the timeout.
@@ -166,6 +167,7 @@ func TestFDV2InitializerFallbackWithoutFDv1FallbackTransitionsToInterrupted(t *t
 			"LastError should carry the initializer error that accompanied the fallback signal")
 
 		logCapture.AssertMessageMatch(t, true, ldlog.Warn, "^Initializer requested FDv1 fallback but none configured")
+		assertNoMoreRequests(t, requestsCh)
 	})
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/launchdarkly/go-server-sdk/v7/interfaces"
 	"github.com/launchdarkly/go-server-sdk/v7/internal"
+	"github.com/launchdarkly/go-server-sdk/v7/internal/datakinds"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems"
 
@@ -553,4 +554,85 @@ func TestFDv2DoesNotParkFDv2SynchronizerOnDirectiveWithUnexpectedFailureAfterKey
 
 	require.NoError(t, system.Stop())
 	assert.True(t, system.synchronizers.slots[0].parkedUntil.IsZero(), "the FDv2 synchronizer should not be parked")
+}
+
+// fixedInitializer is a DataInitializer that returns the same result on each Fetch.
+type fixedInitializer struct {
+	basis    *subsystems.Basis
+	fallback bool
+	err      error
+}
+
+func (i *fixedInitializer) Name() string { return "fixed" }
+
+func (i *fixedInitializer) Fetch(_ subsystems.DataSelector, _ context.Context) (*subsystems.Basis, bool, error) {
+	return i.basis, i.fallback, i.err
+}
+
+// makeInitializerOnlyTestFDv2 makes a data system with the initializer, the FDv1 fallback
+// synchronizer fdv1, and no FDv2 synchronizer.
+func makeInitializerOnlyTestFDv2(
+	t *testing.T,
+	initializer subsystems.DataInitializer,
+	fdv1 *scriptedSynchronizer,
+) *FDv2 {
+	t.Helper()
+	clientContext := &internal.ClientContextImpl{
+		BasicClientContext: subsystems.BasicClientContext{
+			SDKKey:  sharedtest.TestSDKKey,
+			Logging: sharedtest.TestLoggingConfig(),
+		},
+	}
+	system, err := NewFDv2(false, fixedConfig{
+		Initializers: []subsystems.DataInitializer{initializer},
+		Synchronizers: subsystems.SynchronizersConfiguration{
+			FDv1FallbackBuilder: func() (subsystems.DataSynchronizer, error) { return fdv1, nil },
+		},
+	}, clientContext, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = system.Stop() })
+	return system
+}
+
+// A directive on an initializer payload does not start the FDv1 fallback when no FDv2
+// synchronizer is configured. The payload is applied and the data system is ready.
+func TestFDv2InitializerPayloadDirectiveWithoutSynchronizersDoesNotStartFDv1Fallback(t *testing.T) {
+	fdv1 := newScriptedSynchronizer("fdv1")
+	changeSet := makeFlagChangeSet(t, subsystems.IntentTransferFull, []string{"flag-key"})
+	system := makeInitializerOnlyTestFDv2(t, &fixedInitializer{
+		basis:    &subsystems.Basis{ChangeSet: changeSet},
+		fallback: true,
+	}, fdv1)
+	ready := make(chan struct{})
+	system.Start(ready)
+
+	requireReady(t, ready)
+	fdv1.assertNoRun(t)
+	assert.Equal(t, interfaces.DataSourceStateValid, system.DataSourceStatusProvider().GetStatus().State)
+	item, err := system.store.Get(datakinds.Features, "flag-key")
+	require.NoError(t, err)
+	assert.NotNil(t, item.Item)
+
+	require.NoError(t, system.Stop())
+	assert.True(t, system.synchronizers.fdv1FallbackUntil.IsZero(), "the FDv1 fallback should not be in effect")
+}
+
+// A directive on an initializer error does not start the FDv1 fallback when no FDv2
+// synchronizer is configured. The data system is ready without data, as it is after any
+// initializer failure with no synchronizer.
+func TestFDv2InitializerErrorDirectiveWithoutSynchronizersDoesNotStartFDv1Fallback(t *testing.T) {
+	fdv1 := newScriptedSynchronizer("fdv1")
+	system := makeInitializerOnlyTestFDv2(t, &fixedInitializer{
+		fallback: true,
+		err:      errors.New("server error"),
+	}, fdv1)
+	ready := make(chan struct{})
+	system.Start(ready)
+
+	requireReady(t, ready)
+	fdv1.assertNoRun(t)
+	assert.Equal(t, interfaces.DataSourceStateInitializing, system.DataSourceStatusProvider().GetStatus().State)
+
+	require.NoError(t, system.Stop())
+	assert.True(t, system.synchronizers.fdv1FallbackUntil.IsZero(), "the FDv1 fallback should not be in effect")
 }
