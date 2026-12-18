@@ -10,6 +10,7 @@ import (
 	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 	"github.com/launchdarkly/go-server-sdk-evaluation/v3/ldbuilders"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest"
+	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest/etagtest"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems"
 	"github.com/launchdarkly/go-server-sdk/v7/testhelpers/ldservices"
 
@@ -238,7 +239,7 @@ func TestRequestorImplDoesNotCacheMalformedResponse(t *testing.T) {
 		wrap func(http.Handler) http.Handler
 	}{
 		{"direct", func(h http.Handler) http.Handler { return h }},
-		// After a redirect, httpcache stores the response under the target URL.
+		// After a redirect, the ETag is stored under the target URL.
 		{"redirected", sharedtest.RedirectTo("/final")},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
@@ -279,4 +280,21 @@ func TestRequestorImplDoesNotCacheMalformedResponse(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRequestorImplConditionalRequests(t *testing.T) {
+	etagtest.Run(t, etagtest.Target{
+		ValidBody:     []byte(`{"flags":{},"segments":{}}`),
+		MalformedBody: []byte(`{"flags":`),
+		New: func(_ *testing.T, baseURI string, httpClient *http.Client) etagtest.Poller {
+			return fdv1Poller{NewPollingRequester(sharedtest.BasicClientContext(), httpClient, baseURI, "")}
+		},
+	})
+}
+
+type fdv1Poller struct{ r *PollingRequester }
+
+func (p fdv1Poller) Poll() (bool, http.Header, error) {
+	_, cached, header, err := p.r.Request()
+	return cached, header, err
 }

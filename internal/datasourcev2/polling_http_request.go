@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/gregjones/httpcache"
-
 	"github.com/launchdarkly/go-sdk-common/v3/ldlog"
 	"github.com/launchdarkly/go-server-sdk/v7/internal"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/datakinds"
@@ -25,9 +23,13 @@ type pollingRequester struct {
 	filterKey  string
 	headers    http.Header
 	loggers    ldlog.Loggers
-	cache      httpcache.Cache
 	// The options that the changesets use to deserialize flags and segments.
 	deserializeOptions datakinds.DeserializeOptions
+
+	// lastHeader holds the headers of the response whose data was last applied, or nil if there
+	// is none. Its ETag is sent with the next request, so that the server can answer 304 if
+	// nothing has changed.
+	lastHeader http.Header
 }
 
 type malformedJSONError struct {
@@ -48,21 +50,12 @@ func newPollingRequester(
 		httpClient = context.GetHTTP().CreateHTTPClient()
 	}
 
-	cache := httpcache.NewMemoryCache()
-	modifiedClient := *httpClient
-	modifiedClient.Transport = &httpcache.Transport{
-		Cache:               cache,
-		MarkCachedResponses: true,
-		Transport:           httpClient.Transport,
-	}
-
 	return &pollingRequester{
-		httpClient: &modifiedClient,
+		httpClient: httpClient,
 		baseURI:    baseURI,
 		filterKey:  filterKey,
 		headers:    context.GetHTTP().DefaultHeaders,
 		loggers:    context.GetLogging().Loggers,
-		cache:      cache,
 
 		deserializeOptions: internal.DataKindDeserializeOptions(context),
 	}
@@ -84,7 +77,7 @@ func (r *pollingRequester) Request(
 		r.loggers.Debug("Polling LaunchDarkly for feature flag updates")
 	}
 
-	body, cached, headers, cacheKey, err := r.makeRequest(ctx, endpoints.PollingRequestV2Path, selector)
+	body, cached, headers, err := r.makeRequest(ctx, endpoints.PollingRequestV2Path, selector)
 	if err != nil {
 		return nil, headers, err
 	}
@@ -92,12 +85,13 @@ func (r *pollingRequester) Request(
 		return subsystems.NewChangeSetBuilder().NoChanges(), headers, nil
 	}
 
-	// If the response can't be processed, drop it from the HTTP cache. Otherwise its ETag would be
-	// sent on the next poll, and a 304 response would be reported as "no changes" even though we
-	// never applied this data.
+	// Store the response once it has been processed. If it can't be, forget the stored ETag too: a
+	// 304 would mean the data hasn't changed since this response, and its data was never applied.
 	defer func() {
 		if err != nil {
-			r.cache.Delete(cacheKey)
+			r.lastHeader = nil
+		} else {
+			r.lastHeader = headers.Clone()
 		}
 	}()
 
@@ -146,7 +140,7 @@ func (r *pollingRequester) Request(
 					return nil, headers, err
 				}
 				// Decode the flag and segment objects now. The store can't apply a change set with a
-				// malformed object, so report it here, and the cache entry is dropped.
+				// malformed object, so report it here, and the stored ETag is dropped.
 				if _, err := changeset.Collections(); err != nil {
 					return nil, headers, malformedJSONError{err}
 				}
@@ -162,14 +156,14 @@ func (r *pollingRequester) makeRequest(
 	ctx context.Context,
 	resource string,
 	selector subsystems.Selector,
-) ([]byte, bool, http.Header, string, error) {
+) ([]byte, bool, http.Header, error) {
 	req, reqErr := http.NewRequestWithContext(ctx, "GET", endpoints.AddPath(r.baseURI, resource), nil)
 	if reqErr != nil {
 		reqErr = fmt.Errorf(
 			"unable to create a poll request; this is not a network problem, most likely a bad base URI: %w",
 			reqErr,
 		)
-		return nil, false, nil, "", reqErr
+		return nil, false, nil, reqErr
 	}
 
 	params := url.Values{}
@@ -190,11 +184,14 @@ func (r *pollingRequester) makeRequest(
 	if r.headers != nil {
 		req.Header = maps.Clone(r.headers)
 	}
+	if etag := r.lastHeader.Get("ETag"); etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 
 	res, resErr := r.httpClient.Do(req)
 
 	if resErr != nil {
-		return nil, false, nil, "", resErr
+		return nil, false, nil, resErr
 	}
 
 	defer func() {
@@ -202,18 +199,21 @@ func (r *pollingRequester) makeRequest(
 		_ = res.Body.Close()
 	}()
 
-	if err := checkForHTTPError(res.StatusCode, res.Header, url); err != nil {
-		return nil, false, res.Header, "", err
+	if res.StatusCode == http.StatusNotModified && r.lastHeader != nil {
+		// A 304 carries only the headers that changed, so report them on top of the stored ones.
+		maps.Copy(r.lastHeader, res.Header)
+		return nil, true, r.lastHeader.Clone(), nil
 	}
 
-	cached := res.Header.Get(httpcache.XFromCache) != ""
+	if err := checkForHTTPError(res.StatusCode, res.Header, url); err != nil {
+		r.lastHeader = nil
+		return nil, false, res.Header, err
+	}
 
 	body, ioErr := io.ReadAll(res.Body)
 
 	if ioErr != nil {
-		return nil, false, res.Header, "", ioErr // COVERAGE: there is no way to simulate this condition in unit tests
+		return nil, false, res.Header, ioErr
 	}
-	// Return the URL of the last request. After a redirect, httpcache stores the response under
-	// that URL, not under the original one.
-	return body, cached, res.Header, res.Request.URL.String(), nil
+	return body, false, res.Header, nil
 }
