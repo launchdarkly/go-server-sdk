@@ -1,6 +1,7 @@
 package datasystem
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/launchdarkly/go-server-sdk/v7/internal"
@@ -258,6 +259,8 @@ func (s *Store) applyChangeSet(
 func (s *Store) setBasis(
 	collections []ldstoretypes.Collection, selector subsystems.Selector, persist bool,
 ) toposort.Neighbors {
+	collections = withAllKinds(collections)
+
 	var prechangeSnapshot map[ldstoretypes.DataKind]map[string]ldstoretypes.ItemDescriptor
 	// Because flag listeners can be added and removed at any time, we need to
 	// check at a single point in time if there are listeners. If so, we can
@@ -536,6 +539,21 @@ func (s *Store) computeChangedItemsForFullDataSet(
 
 // fullDataSetToMap is a copy of the implementation in internal.datasource.
 // This duplication will be removed when FDv1 support is removed.
+// withAllKinds returns collections with an empty collection added for each data kind it lacks.
+// A full transfer replaces the whole dataset, but its collections hold only the kinds that had
+// items. The persistent store's Init clears only the kinds it is given, so without this a
+// payload with no segments would leave stale segments in Redis or DynamoDB. The memory store
+// is seeded too, so that Commit, which persists from it, sends every kind as well.
+func withAllKinds(collections []ldstoretypes.Collection) []ldstoretypes.Collection {
+	collections = slices.Clip(collections) // don't append into the caller's backing array
+	for _, kind := range datakinds.AllDataKinds() {
+		if !slices.ContainsFunc(collections, func(c ldstoretypes.Collection) bool { return c.Kind == kind }) {
+			collections = append(collections, ldstoretypes.Collection{Kind: kind, Items: []ldstoretypes.KeyedItemDescriptor{}})
+		}
+	}
+	return collections
+}
+
 func fullDataSetToMap(
 	allData []ldstoretypes.Collection,
 ) map[ldstoretypes.DataKind]map[string]ldstoretypes.ItemDescriptor {
