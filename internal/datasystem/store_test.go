@@ -234,6 +234,44 @@ func TestStore_Commit(t *testing.T) {
 	})
 }
 
+// A full transfer replaces the whole dataset, so the persistent store's Init must name
+// every kind, including kinds with no items. The persistent store wrapper clears only the
+// kinds it is given; an omitted kind would keep its stale items in Redis or DynamoDB.
+func TestStore_FullTransferPersistsEmptyKinds(t *testing.T) {
+	cases := map[string][]string{
+		"flags but no segments": {"foo"},
+		"no items at all":       nil,
+	}
+	for name, flagKeys := range cases {
+		t.Run(name, func(t *testing.T) {
+			logCapture := ldlogtest.NewMockLog()
+			spy := &fakeStore{}
+			store := NewStore(logCapture.Loggers, internal.NewBroadcaster[interfaces.FlagChangeEvent](),
+				internal.NewBroadcaster[subsystems.ChangeSet]()).
+				WithPersistence(spy, subsystems.DataStoreModeReadWrite, nil)
+			defer store.Close()
+
+			store.Apply(makeFlagChangeSet(t, subsystems.IntentTransferFull, flagKeys), true)
+
+			expected := []ldstoretypes.Collection{
+				{Kind: ldstoreimpl.Features(), Items: []ldstoretypes.KeyedItemDescriptor{}},
+				{Kind: ldstoreimpl.Segments(), Items: []ldstoretypes.KeyedItemDescriptor{}},
+			}
+			for _, key := range flagKeys {
+				expected[0].Items = append(expected[0].Items, ldstoretypes.KeyedItemDescriptor{
+					Key: key, Item: sharedtest.FlagDescriptor(ldbuilders.NewFlagBuilder(key).Version(1).Build()),
+				})
+			}
+			requireCollectionsMatch(t, expected, spy.initPayload)
+
+			// Commit persists from the memory store, so it must send every kind too.
+			spy.initPayload = nil
+			require.NoError(t, store.Commit())
+			requireCollectionsMatch(t, expected, spy.initPayload)
+		})
+	}
+}
+
 func TestStore_GetActive(t *testing.T) {
 	t.Run("memory store is active if no persistent store configured", func(t *testing.T) {
 		logCapture := ldlogtest.NewMockLog()
@@ -530,6 +568,8 @@ func TestStore_CacheExporter(t *testing.T) {
 					{Key: "foo", Item: sharedtest.FlagDescriptor(ldbuilders.NewFlagBuilder("foo").Version(1).Build())},
 				},
 			},
+			// The payload had no segments; the empty kind is still written so stale segments are cleared.
+			{Kind: ldstoreimpl.Segments(), Items: []ldstoretypes.KeyedItemDescriptor{}},
 		}, written)
 	})
 
