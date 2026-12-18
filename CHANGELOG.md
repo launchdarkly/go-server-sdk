@@ -2,6 +2,14 @@
 
 All notable changes to the LaunchDarkly Go SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [7.23.4](https://github.com/launchdarkly/go-server-sdk/compare/v7.23.3...v7.23.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* Persist empty data kinds on an FDv2 full transfer ([#543](https://github.com/launchdarkly/go-server-sdk/issues/543)) ([72982ee](https://github.com/launchdarkly/go-server-sdk/commit/72982ee148e069506ddb073c1b749912898d977e))
+* Stop sending a stale basis after the FDv2 selector is cleared ([#544](https://github.com/launchdarkly/go-server-sdk/issues/544)) ([165879c](https://github.com/launchdarkly/go-server-sdk/commit/165879c721b4b62ab7fa5806d68d7b30461bc19a))
+
 ## [7.23.3](https://github.com/launchdarkly/go-server-sdk/compare/v7.23.2...v7.23.3) (2026-12-14)
 
 
