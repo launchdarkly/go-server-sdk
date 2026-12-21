@@ -292,3 +292,10 @@ func TestSynchronizerListExtendFDv1FallbackKeepsCurrentSlot(t *testing.T) {
 	assert.True(t, l.slots[0].excluded)
 	assert.False(t, l.slots[1].excluded)
 }
+
+func TestSynchronizerListHasFDv2SynchronizersIgnoresFDv1FallbackSlot(t *testing.T) {
+	assert.False(t, newSynchronizerList(nil, nil).hasFDv2Synchronizers())
+	assert.False(t, newSynchronizerList(nil, noopBuilder).hasFDv2Synchronizers())
+	assert.True(t, newSynchronizerList([]synchronizerBuilder{noopBuilder}, nil).hasFDv2Synchronizers())
+	assert.True(t, newSynchronizerList([]synchronizerBuilder{noopBuilder}, noopBuilder).hasFDv2Synchronizers())
+}
