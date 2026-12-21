@@ -133,6 +133,7 @@ func (w *persistentDataStoreWrapper) Get(kind st.DataKind, key string) (st.ItemD
 		return item, err
 	}
 	cacheKey := dataStoreCacheKey(kind, key)
+	generation := w.generation.Load()
 	if data, present := c.Get(cacheKey); present {
 		if item, ok := data.(st.ItemDescriptor); ok {
 			return item, nil
@@ -140,7 +141,6 @@ func (w *persistentDataStoreWrapper) Get(kind st.DataKind, key string) (st.ItemD
 	}
 	// Item was not cached or cached value was not valid. Use singleflight to ensure that we'll only
 	// do this core query once even if multiple goroutines are requesting it.
-	generation := w.generation.Load()
 	reqKey := fmt.Sprintf("get:%d:%s:%s", generation, kind.GetName(), key)
 	itemIntf, err, _ := w.requests.Do(reqKey, func() (interface{}, error) {
 		item, err := w.getAndDeserializeItem(kind, key)
@@ -170,6 +170,7 @@ func (w *persistentDataStoreWrapper) GetAll(kind st.DataKind) ([]st.KeyedItemDes
 		return items, err
 	}
 	cacheKey := dataStoreAllItemsCacheKey(kind)
+	generation := w.generation.Load()
 	if data, present := c.Get(cacheKey); present {
 		if items, ok := data.([]st.KeyedItemDescriptor); ok {
 			return items, nil
@@ -177,7 +178,6 @@ func (w *persistentDataStoreWrapper) GetAll(kind st.DataKind) ([]st.KeyedItemDes
 	}
 	// Data set was not cached or cached value was not valid. Use singleflight to ensure that we'll only
 	// do this core query once even if multiple goroutines are requesting it.
-	generation := w.generation.Load()
 	reqKey := fmt.Sprintf("all:%d:%s", generation, kind.GetName())
 	itemsIntf, err, _ := w.requests.Do(reqKey, func() (interface{}, error) {
 		items, err := w.getAllAndDeserialize(kind)
