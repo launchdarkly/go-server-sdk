@@ -23,7 +23,7 @@ import (
 // for nil without blocking readers. Each method that touches the cache calls
 // Load once at the top and works with that local snapshot for the rest of the
 // call -- so a concurrent drop can never observe a half-modified cache, and
-// readers never block on a mutex.
+// cache hits do not need the cache write lock.
 type persistentDataStoreWrapper struct {
 	core             subsystems.PersistentDataStore
 	dataStoreUpdates subsystems.DataStoreUpdateSink
@@ -32,6 +32,12 @@ type persistentDataStoreWrapper struct {
 	cacheTTL         time.Duration
 	requests         singleflight.Group
 	loggers          ldlog.Loggers
+
+	// Serialize cache mutations, but never hold the lock across a store request.
+	// A cache miss may only fill the generation in which the request started.
+	cacheWriteLock sync.Mutex
+	generation     atomic.Uint64
+
 	// The options that the wrapper uses to deserialize flags and segments.
 	deserializeOptions datakinds.DeserializeOptions
 	inited             bool
@@ -81,6 +87,8 @@ func (w *persistentDataStoreWrapper) Init(allData []st.Collection) error {
 	err := w.initCore(allData)
 	c := w.cache.Load()
 	if c != nil {
+		w.cacheWriteLock.Lock()
+		defer w.finishCacheUpdate()
 		c.Flush()
 	}
 	if err != nil && (c == nil || w.cacheTTL >= 0) {
@@ -104,6 +112,19 @@ func (w *persistentDataStoreWrapper) Init(allData []st.Collection) error {
 	return err
 }
 
+func (w *persistentDataStoreWrapper) finishCacheUpdate() {
+	w.generation.Add(1)
+	w.cacheWriteLock.Unlock()
+}
+
+func (w *persistentDataStoreWrapper) cacheReadResult(generation uint64, key string, value interface{}) {
+	w.cacheWriteLock.Lock()
+	defer w.cacheWriteLock.Unlock()
+	if c := w.cache.Load(); c != nil && generation == w.generation.Load() {
+		c.Set(key, value, cache.DefaultExpiration)
+	}
+}
+
 func (w *persistentDataStoreWrapper) Get(kind st.DataKind, key string) (st.ItemDescriptor, error) {
 	c := w.cache.Load()
 	if c == nil {
@@ -119,15 +140,13 @@ func (w *persistentDataStoreWrapper) Get(kind st.DataKind, key string) (st.ItemD
 	}
 	// Item was not cached or cached value was not valid. Use singleflight to ensure that we'll only
 	// do this core query once even if multiple goroutines are requesting it.
-	reqKey := fmt.Sprintf("get:%s:%s", kind.GetName(), key)
+	generation := w.generation.Load()
+	reqKey := fmt.Sprintf("get:%d:%s:%s", generation, kind.GetName(), key)
 	itemIntf, err, _ := w.requests.Do(reqKey, func() (interface{}, error) {
 		item, err := w.getAndDeserializeItem(kind, key)
 		w.processError(err)
 		if err == nil {
-			// Re-load in case the cache was dropped while we were waiting on the core.
-			if c := w.cache.Load(); c != nil {
-				c.Set(cacheKey, item, cache.DefaultExpiration)
-			}
+			w.cacheReadResult(generation, cacheKey, item)
 			return item, nil
 		}
 		return nil, err
@@ -158,14 +177,13 @@ func (w *persistentDataStoreWrapper) GetAll(kind st.DataKind) ([]st.KeyedItemDes
 	}
 	// Data set was not cached or cached value was not valid. Use singleflight to ensure that we'll only
 	// do this core query once even if multiple goroutines are requesting it.
-	reqKey := fmt.Sprintf("all:%s", kind.GetName())
+	generation := w.generation.Load()
+	reqKey := fmt.Sprintf("all:%d:%s", generation, kind.GetName())
 	itemsIntf, err, _ := w.requests.Do(reqKey, func() (interface{}, error) {
 		items, err := w.getAllAndDeserialize(kind)
 		w.processError(err)
 		if err == nil {
-			if c := w.cache.Load(); c != nil {
-				c.Set(cacheKey, items, cache.DefaultExpiration)
-			}
+			w.cacheReadResult(generation, cacheKey, items)
 			return items, nil
 		}
 		return nil, err
@@ -208,17 +226,21 @@ func (w *persistentDataStoreWrapper) Upsert(
 	cacheKey := dataStoreCacheKey(kind, key)
 	allCacheKey := dataStoreAllItemsCacheKey(kind)
 
+	// If another writer won, refresh from the store before taking the cache lock.
+	var refreshed st.ItemDescriptor
+	var getErr error
+	if err == nil && !updated {
+		refreshed, getErr = w.getAndDeserializeItem(kind, key)
+		w.processError(getErr)
+	}
+
+	w.cacheWriteLock.Lock()
+	defer w.finishCacheUpdate()
 	if err == nil {
 		if updated {
 			c.Set(cacheKey, newItem, cache.DefaultExpiration)
-		} else {
-			// Concurrent modification elsewhere -- refresh our cached item from the store. If that read
-			// fails, keep the item we already had cached.
-			item, getErr := w.getAndDeserializeItem(kind, key)
-			w.processError(getErr)
-			if getErr == nil {
-				c.Set(cacheKey, item, cache.DefaultExpiration)
-			}
+		} else if getErr == nil {
+			c.Set(cacheKey, refreshed, cache.DefaultExpiration)
 		}
 	} else {
 		// err != nil and infinite cache mode (we already returned for the !infinite case).
