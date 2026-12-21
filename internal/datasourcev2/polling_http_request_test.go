@@ -2,6 +2,7 @@ package datasourcev2
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 	"github.com/launchdarkly/go-server-sdk-evaluation/v3/ldbuilders"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest"
+	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest/etagtest"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems"
 	"github.com/launchdarkly/go-server-sdk/v7/testhelpers/ldservices"
 	"github.com/launchdarkly/go-server-sdk/v7/testhelpers/ldservicesv2"
@@ -278,7 +280,7 @@ func TestV2RequestorImplDoesNotCacheMalformedResponse(t *testing.T) {
 		wrap func(http.Handler) http.Handler
 	}{
 		{"direct", func(h http.Handler) http.Handler { return h }},
-		// After a redirect, httpcache stores the response under the target URL.
+		// After a redirect, the ETag is stored under the target URL.
 		{"redirected", sharedtest.RedirectTo("/final")},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
@@ -337,4 +339,27 @@ func TestV2RequestorImplReportsMalformedObjectAsMalformedJSON(t *testing.T) {
 		assert.Nil(t, changeSet)
 		assert.IsType(t, malformedJSONError{}, err)
 	})
+}
+
+func TestV2RequestorImplConditionalRequests(t *testing.T) {
+	flag := ldbuilders.NewFlagBuilder("flagkey").Version(1).Build()
+	payload := ldservicesv2.NewServerSDKData().Flags(flag).ToInitializerPayload(subsystems.NewSelector("state", 1))
+	validBody, err := json.Marshal(payload)
+	require.NoError(t, err)
+	etagtest.Run(t, etagtest.Target{
+		ValidBody:     validBody,
+		MalformedBody: []byte(`{"events":`),
+		New: func(_ *testing.T, baseURI string, httpClient *http.Client) etagtest.Poller {
+			return fdv2Poller{newPollingRequester(sharedtest.BasicClientContext(), httpClient, baseURI, "")}
+		},
+	})
+}
+
+type fdv2Poller struct{ r *pollingRequester }
+
+// Poll counts a "no changes" result as not modified. The valid body is a full transfer, so only a
+// 304 produces one.
+func (p fdv2Poller) Poll() (bool, http.Header, error) {
+	changeSet, header, err := p.r.Request(context.Background(), subsystems.NoSelector())
+	return err == nil && changeSet.IntentCode() == subsystems.IntentNone, header, err
 }
