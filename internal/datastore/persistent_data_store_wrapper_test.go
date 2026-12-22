@@ -49,7 +49,7 @@ func (m testCacheMode) isInfiniteTTL() bool {
 func makePersistentDataStoreWrapper(
 	t *testing.T,
 	mode testCacheMode,
-	core *mocks.MockPersistentDataStore,
+	core subsystems.PersistentDataStore,
 ) subsystems.DataStore {
 	broadcaster := internal.NewBroadcaster[interfaces.DataStoreStatus]()
 	dataStoreUpdates := NewDataStoreUpdateSinkImpl(broadcaster)
@@ -756,4 +756,59 @@ func TestCacheDrop(t *testing.T) {
 		require.NoError(t, w.Init(mocks.MakeMockDataSet(item)))
 		assert.Equal(t, item.ToSerializedItemDescriptor(), core.ForceGet(mocks.MockData, item.Key))
 	})
+}
+
+// Run an update after the core takes its snapshot but before the wrapper can cache it.
+type storeWithReadHook struct {
+	subsystems.PersistentDataStore
+	afterRead func()
+}
+
+func (s *storeWithReadHook) Get(kind st.DataKind, key string) (st.SerializedItemDescriptor, error) {
+	item, err := s.PersistentDataStore.Get(kind, key)
+	s.afterRead()
+	return item, err
+}
+
+func (s *storeWithReadHook) GetAll(kind st.DataKind) ([]st.KeyedSerializedItemDescriptor, error) {
+	items, err := s.PersistentDataStore.GetAll(kind)
+	s.afterRead()
+	return items, err
+}
+
+func TestPersistentDataStoreWrapperReadOverlapsUpsert(t *testing.T) {
+	for _, mode := range []testCacheMode{testCached, testCachedIndefinitely} {
+		for _, method := range []string{"Get", "GetAll"} {
+			t.Run(string(mode)+"/"+method, func(t *testing.T) {
+				core := mocks.NewMockPersistentDataStore()
+				old := mocks.MockDataItem{Key: "item", Version: 1}
+				next := mocks.MockDataItem{Key: old.Key, Version: 2}
+				core.ForceSet(mocks.MockData, old.Key, old.ToSerializedItemDescriptor())
+				store := &storeWithReadHook{PersistentDataStore: core}
+				w := makePersistentDataStoreWrapper(t, mode, store)
+				defer w.Close()
+
+				store.afterRead = func() {
+					store.afterRead = func() {}
+					updated, err := w.Upsert(mocks.MockData, next.Key, next.ToItemDescriptor())
+					require.NoError(t, err)
+					require.True(t, updated)
+				}
+				read := func() st.ItemDescriptor {
+					if method == "GetAll" {
+						items, err := w.GetAll(mocks.MockData)
+						require.NoError(t, err)
+						require.Len(t, items, 1)
+						return items[0].Item
+					}
+					item, err := w.Get(mocks.MockData, old.Key)
+					require.NoError(t, err)
+					return item
+				}
+
+				require.Equal(t, old.ToItemDescriptor(), read())
+				require.Equal(t, next.ToItemDescriptor(), read())
+			})
+		}
+	}
 }
