@@ -90,14 +90,19 @@ func newSynchronizerList(builders []synchronizerBuilder, fdv1Fallback synchroniz
 	}
 }
 
-// isParked reports whether the slot's unpark time has not yet arrived.
-func (l *synchronizerList) isParked(idx int) bool {
-	return time.Now().Before(l.slots[idx].parkedUntil)
+// isParkedAt reports whether the slot's unpark time is after now.
+func (l *synchronizerList) isParkedAt(idx int, now time.Time) bool {
+	return now.Before(l.slots[idx].parkedUntil)
 }
 
 // isEligible reports whether the slot can be selected.
 func (l *synchronizerList) isEligible(idx int) bool {
-	return !l.slots[idx].excluded && !l.isParked(idx)
+	return l.isEligibleAt(idx, time.Now())
+}
+
+// isEligibleAt reports whether the slot can be selected at now.
+func (l *synchronizerList) isEligibleAt(idx int, now time.Time) bool {
+	return !l.slots[idx].excluded && !l.isParkedAt(idx, now)
 }
 
 // next makes the first eligible slot after the current slot the current slot. The search wraps
@@ -173,21 +178,28 @@ func (l *synchronizerList) isCurrentFirstEligible() bool {
 
 // eligibleCount returns the number of slots that can be selected.
 func (l *synchronizerList) eligibleCount() int {
+	return l.eligibleCountAt(time.Now())
+}
+
+// eligibleCountAt returns the number of slots that can be selected at now.
+func (l *synchronizerList) eligibleCountAt(now time.Time) int {
 	count := 0
 	for i := range l.slots {
-		if l.isEligible(i) {
+		if l.isEligibleAt(i, now) {
 			count++
 		}
 	}
 	return count
 }
 
-// earliestUnpark returns the soonest of the unpark times of the parked slots and the end of the
-// FDv1 fallback, and whether there is one. Excluded slots are skipped.
-func (l *synchronizerList) earliestUnpark() (time.Time, bool) {
+// earliestUnparkAt returns the soonest of the unpark times of the slots parked at now and the
+// end of the FDv1 fallback, and whether there is one. Excluded slots are skipped. A caller that
+// also checks eligibility must pass both checks the same now: a slot whose unpark time passes
+// between two readings of the clock is neither eligible nor parked.
+func (l *synchronizerList) earliestUnparkAt(now time.Time) (time.Time, bool) {
 	earliest := l.fdv1FallbackUntil
 	for i := range l.slots {
-		if l.slots[i].excluded || !l.isParked(i) {
+		if l.slots[i].excluded || !l.isParkedAt(i, now) {
 			continue
 		}
 		if earliest.IsZero() || l.slots[i].parkedUntil.Before(earliest) {

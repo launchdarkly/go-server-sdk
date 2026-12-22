@@ -114,14 +114,14 @@ func TestSynchronizerListEarliestUnparkReportsTheSoonestParkedSlot(t *testing.T)
 	now := time.Now()
 
 	// With nothing parked there is no unpark time to wait for.
-	_, ok := list.earliestUnpark()
+	_, ok := list.earliestUnparkAt(now)
 	assert.False(t, ok)
 
 	// Park both slots. The earliest of the two unpark times is reported.
 	list.slots[0].parkedUntil = now.Add(10 * time.Minute)
 	list.slots[1].parkedUntil = now.Add(5 * time.Minute)
 
-	unpark, ok := list.earliestUnpark()
+	unpark, ok := list.earliestUnparkAt(now)
 	assert.True(t, ok)
 	assert.Equal(t, now.Add(5*time.Minute), unpark)
 }
@@ -133,8 +133,30 @@ func TestSynchronizerListEarliestUnparkIgnoresSlotsPastTheirUnparkTime(t *testin
 	list.slots[0].parkedUntil = now.Add(-time.Second)
 
 	// A slot past its unpark time is eligible, so nothing is waiting.
-	_, ok := list.earliestUnpark()
+	_, ok := list.earliestUnparkAt(now)
 	assert.False(t, ok)
+}
+
+// The loop decides whether to wait or stop from two checks. Each instant must give a consistent
+// answer: a slot is either eligible or parked with an unpark time to wait for. Reading the clock
+// separately for each check once let a slot that unparked in between look like neither (#548).
+func TestSynchronizerListSlotIsEligibleOrPendingAtItsUnparkTime(t *testing.T) {
+	list := newSynchronizerList([]synchronizerBuilder{noopBuilder}, nil)
+	unparkAt := time.Now().Add(time.Minute)
+	list.slots[0].parkedUntil = unparkAt
+
+	for _, now := range []time.Time{unparkAt.Add(-time.Nanosecond), unparkAt, unparkAt.Add(time.Nanosecond)} {
+		unpark, pending := list.earliestUnparkAt(now)
+		eligible := list.eligibleCountAt(now)
+		if now.Before(unparkAt) {
+			assert.Equal(t, 0, eligible, "at %s", now)
+			assert.True(t, pending, "at %s", now)
+			assert.Equal(t, unparkAt, unpark, "at %s", now)
+		} else {
+			assert.Equal(t, 1, eligible, "at %s", now)
+			assert.False(t, pending, "at %s", now)
+		}
+	}
 }
 
 func TestSynchronizerListEmptyHasNoEligibleSlot(t *testing.T) {
