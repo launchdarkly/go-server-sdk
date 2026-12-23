@@ -392,8 +392,9 @@ func (f *FDv2) completeInitialization(closeWhenReady chan struct{}) {
 
 func (f *FDv2) runSynchronizers(ctx context.Context, closeWhenReady chan struct{}) {
 	// If no synchronizer can become available, close ready channel and return
-	_, pending := f.synchronizers.earliestUnpark()
-	if f.synchronizers.eligibleCount() == 0 && !pending {
+	now := time.Now()
+	_, pending := f.synchronizers.earliestUnparkAt(now)
+	if f.synchronizers.eligibleCountAt(now) == 0 && !pending {
 		f.readyOnce.Do(func() {
 			close(closeWhenReady)
 		})
@@ -409,13 +410,23 @@ func (f *FDv2) runSynchronizers(ctx context.Context, closeWhenReady chan struct{
 		f.synchronizers.next()
 		for {
 			// Nothing is eligible. Wait for the soonest unpark or fallback end, then start the preferred slot.
-			if f.synchronizers.eligibleCount() == 0 {
-				unpark, parked := f.synchronizers.earliestUnpark()
-				if !parked {
-					f.loggers.Warn("No synchronizers eligible")
+			// Read the clock once for both checks. Otherwise a slot that unparks between them is
+			// neither eligible nor pending, and the loop would end while it could still run.
+			now := time.Now()
+			if f.synchronizers.eligibleCountAt(now) == 0 {
+				unpark, pending := f.synchronizers.earliestUnparkAt(now)
+				if !pending {
+					// No slot can become eligible again. Report Off with an error, so that the
+					// application can detect that no synchronizer will run.
+					f.loggers.Error("No synchronizer can be started; the data source has stopped")
+					f.UpdateStatus(interfaces.DataSourceStateOff, interfaces.DataSourceErrorInfo{
+						Kind:    interfaces.DataSourceErrorKindUnknown,
+						Message: "no synchronizer can be started",
+						Time:    time.Now(),
+					})
 					return
 				}
-				delay := time.Until(unpark)
+				delay := unpark.Sub(now)
 				f.loggers.Warnf("All synchronizers are backing off, the next attempt is in %s", delay)
 				select {
 				case <-ctx.Done():

@@ -317,6 +317,47 @@ func TestFDv2DoesNotReportOffWhileEverySynchronizerIsParked(t *testing.T) {
 	}, time.Second, 20*time.Millisecond)
 }
 
+// If the loop finds that no synchronizer can ever start again, it must report Off with an error
+// rather than stop with the status left at Interrupted (#548). The configured lists cannot reach
+// this state, so the builder excludes its own slot and then fails, leaving a park that no
+// eligibility check will wait for.
+func TestFDv2ReportsOffWhenNoSynchronizerCanStart(t *testing.T) {
+	var system *FDv2
+	builder := func() (subsystems.DataSynchronizer, error) {
+		system.synchronizers.slots[0].excluded = true
+		return nil, errors.New("cannot build")
+	}
+	clientContext := &internal.ClientContextImpl{
+		BasicClientContext: subsystems.BasicClientContext{
+			SDKKey:  sharedtest.TestSDKKey,
+			Logging: sharedtest.TestLoggingConfig(),
+		},
+	}
+	system, err := NewFDv2(false, fixedConfig{
+		Synchronizers: subsystems.SynchronizersConfiguration{
+			SynchronizerBuilders: []func() (subsystems.DataSynchronizer, error){builder},
+		},
+	}, clientContext, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = system.Stop() })
+
+	ready := make(chan struct{})
+	system.Start(ready)
+
+	require.Eventually(t, func() bool {
+		return system.getStatus().State == interfaces.DataSourceStateOff
+	}, 5*time.Second, 10*time.Millisecond, "the data source should report Off")
+	status := system.getStatus()
+	assert.Equal(t, interfaces.DataSourceErrorKindUnknown, status.LastError.Kind)
+	assert.NotEmpty(t, status.LastError.Message)
+
+	select {
+	case <-ready:
+	case <-time.After(time.Second):
+		t.Fatal("the ready channel should close when the loop stops")
+	}
+}
+
 // TestFDv2StartupFallsBackPastSilentSynchronizer exercises the whole synchronizer loop
 // against the real fallback condition: the first synchronizer reports an unexpected failure
 // and the second never reports anything, so reaching the third depends on the startup timer
