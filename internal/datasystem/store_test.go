@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/launchdarkly/go-sdk-common/v3/ldlogtest"
+	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/datakinds"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/overrides"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems/ldstoreimpl"
@@ -923,4 +924,46 @@ func TestStore_LaunchDarklyChangeReachesOverrideDependents(t *testing.T) {
 	applyPuts(subsystems.IntentTransferChanges, 3,
 		put(subsystems.SegmentKind, "other", 1, ldbuilders.NewSegmentBuilder("other").Version(1).Build()))
 	assert.Equal(t, []string{}, collectFlagChanges(flagEvents))
+}
+
+func TestStore_FullTransferEmitsFlagChangeWhenContentChangesAtSameVersion(t *testing.T) {
+	logCapture := ldlogtest.NewMockLog()
+	flagChangeBroadcaster := internal.NewBroadcaster[interfaces.FlagChangeEvent]()
+	changeSetBroadcaster := internal.NewBroadcaster[subsystems.ChangeSet]()
+	store := NewStore(logCapture.Loggers, flagChangeBroadcaster, changeSetBroadcaster)
+	defer store.Close()
+
+	putFlag := func(key string, version int, val bool) subsystems.PutObject {
+		f := ldbuilders.NewFlagBuilder(key).Version(version).SingleVariation(ldvalue.Bool(val)).Build()
+		raw, err := json.Marshal(f)
+		require.NoError(t, err)
+		return subsystems.PutObject{Kind: subsystems.FlagKind, Key: key, Version: version, Object: raw}
+	}
+	applyFull := func(target int, puts ...subsystems.PutObject) {
+		builder := subsystems.NewChangeSetBuilder()
+		builder.Start(subsystems.ServerIntent{Payload: subsystems.Payload{ID: "file", Target: target, Code: subsystems.IntentTransferFull}})
+		for _, p := range puts {
+			builder.AddPut(p.Kind, p.Key, p.Version, p.Object)
+		}
+		cs, err := builder.Finish(subsystems.NoSelector())
+		require.NoError(t, err)
+		require.True(t, store.Apply(*cs, false))
+	}
+
+	applyFull(1,
+		putFlag("changed", 1, true),
+		putFlag("unchanged", 1, false),
+		putFlag("older", 2, true),
+	)
+
+	flagEvents := flagChangeBroadcaster.AddListener()
+	defer flagChangeBroadcaster.RemoveListener(flagEvents)
+
+	applyFull(2,
+		putFlag("changed", 1, false),
+		putFlag("unchanged", 1, false),
+		putFlag("older", 1, false),
+	)
+
+	assert.Equal(t, []string{"changed"}, collectFlagChanges(flagEvents))
 }

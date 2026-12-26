@@ -1,6 +1,7 @@
 package datasystem
 
 import (
+	"bytes"
 	"slices"
 	"sync"
 
@@ -528,13 +529,23 @@ func (s *Store) computeChangedItemsForFullDataSet(
 			newItem, haveNew := newItems[key]
 
 			if haveOld || haveNew {
-				if !haveOld || !haveNew || oldItem.Version < newItem.Version {
+				if !haveOld || !haveNew || itemModifiedInFullDataSet(kind, oldItem, newItem) {
 					s.addAffectedItems(affectedItems, toposort.NewVertex(kind, key))
 				}
 			}
 		}
 	}
 	return affectedItems
+}
+
+func itemModifiedInFullDataSet(kind ldstoretypes.DataKind, oldItem, newItem ldstoretypes.ItemDescriptor) bool {
+	if oldItem.Version < newItem.Version {
+		return true
+	}
+	if oldItem.Version > newItem.Version {
+		return false
+	}
+	return !bytes.Equal(kind.Serialize(oldItem), kind.Serialize(newItem))
 }
 
 // fullDataSetToMap is a copy of the implementation in internal.datasource.

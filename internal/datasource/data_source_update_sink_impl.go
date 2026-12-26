@@ -1,6 +1,7 @@
 package datasource
 
 import (
+	"bytes"
 	"fmt"
 	"sync"
 	"time"
@@ -292,13 +293,23 @@ func (d *DataSourceUpdateSinkImpl) computeChangedItemsForFullDataSet(
 			oldItem, haveOld := oldItems[key]
 			newItem, haveNew := newItems[key]
 			if haveOld || haveNew {
-				if !haveOld || !haveNew || oldItem.Version < newItem.Version {
+				if !haveOld || !haveNew || itemModifiedInFullDataSet(kind, oldItem, newItem) {
 					d.dependencyTracker.addAffectedItems(affectedItems, toposort.NewVertex(kind, key))
 				}
 			}
 		}
 	}
 	return affectedItems
+}
+
+func itemModifiedInFullDataSet(kind st.DataKind, oldItem, newItem st.ItemDescriptor) bool {
+	if oldItem.Version < newItem.Version {
+		return true
+	}
+	if oldItem.Version > newItem.Version {
+		return false
+	}
+	return !bytes.Equal(kind.Serialize(oldItem), kind.Serialize(newItem))
 }
 
 //nolint:revive // EnvironmentIDProvider method.
