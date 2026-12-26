@@ -2,16 +2,21 @@ package ldclient
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest/mocks"
 
+	"github.com/launchdarkly/go-sdk-common/v3/ldlog"
 	"github.com/launchdarkly/go-sdk-common/v3/lduser"
 	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 	"github.com/launchdarkly/go-server-sdk/v7/interfaces"
 	"github.com/launchdarkly/go-server-sdk/v7/internal/sharedtest"
 	"github.com/launchdarkly/go-server-sdk/v7/ldcomponents"
+	"github.com/launchdarkly/go-server-sdk/v7/ldfiledata"
+	"github.com/launchdarkly/go-server-sdk/v7/ldfiledatav2"
 	"github.com/launchdarkly/go-server-sdk/v7/subsystems"
 	"github.com/launchdarkly/go-server-sdk/v7/testhelpers/ldtestdata"
 
@@ -119,6 +124,90 @@ func TestFlagTracker(t *testing.T) {
 			// ch3 doesn't receive one, because the flag's value hasn't changed for otherUser
 			th.AssertNoMoreValues(t, ch3, timeout)
 		})
+	})
+}
+
+func TestFlagTrackerWithFileDataSource(t *testing.T) {
+	timeout := time.Millisecond * 100
+
+	t.Run("FDv1 file data source emits flag change events on unversioned reload", func(t *testing.T) {
+		filename := filepath.Join(t.TempDir(), "flags.yaml")
+		if err := os.WriteFile(filename, []byte("flagValues:\n  opt-in: true\n  unchanged: true\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		var triggerReload func()
+		reloader := func(_ []string, _ ldlog.Loggers, reload func(), _ <-chan struct{}) error {
+			triggerReload = reload
+			return nil
+		}
+
+		clientListenersTestWithConfig(func(c *Config) {
+			c.DataSource = ldfiledata.DataSource().FilePaths(filename).Reloader(reloader)
+		}, func(p clientListenersTestParams) {
+			user := lduser.NewUser("user-key-1")
+			changeCh := p.client.GetFlagTracker().AddFlagChangeListener()
+			defer p.client.GetFlagTracker().RemoveFlagChangeListener(changeCh)
+			valCh := p.client.GetFlagTracker().AddFlagValueChangeListener("opt-in", user, ldvalue.Bool(false))
+			defer p.client.GetFlagTracker().RemoveFlagValueChangeListener(valCh)
+
+			if err := os.WriteFile(filename, []byte("flagValues:\n  opt-in: false\n  unchanged: true\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			triggerReload()
+
+			ev := th.RequireValue(t, changeCh, 2*time.Second)
+			assert.Equal(t, "opt-in", ev.Key)
+			th.AssertNoMoreValues(t, changeCh, timeout)
+
+			valEv := th.RequireValue(t, valCh, 2*time.Second)
+			assert.Equal(t, ldvalue.Bool(true), valEv.OldValue)
+			assert.Equal(t, ldvalue.Bool(false), valEv.NewValue)
+		})
+	})
+
+	t.Run("FDv2 file synchronizer emits flag change events on unversioned reload", func(t *testing.T) {
+		filename := filepath.Join(t.TempDir(), "flags-v2.yaml")
+		if err := os.WriteFile(filename, []byte("flagValues:\n  opt-in: true\n  unchanged: true\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		var triggerReload func()
+		reloader := func(_ []string, _ ldlog.Loggers, reload func(), _ <-chan struct{}) error {
+			triggerReload = reload
+			return nil
+		}
+
+		client, err := MakeCustomClient(testSdkKey, Config{
+			Events:  ldcomponents.NoEvents(),
+			Logging: ldcomponents.Logging().Loggers(sharedtest.NewTestLoggers()),
+			DataSystem: ldcomponents.DataSystem().Custom().Synchronizers(
+				ldfiledatav2.DataSource().FilePaths(filename).Reloader(reloader),
+			),
+		}, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+
+		user := lduser.NewUser("user-key-1")
+		changeCh := client.GetFlagTracker().AddFlagChangeListener()
+		defer client.GetFlagTracker().RemoveFlagChangeListener(changeCh)
+		valCh := client.GetFlagTracker().AddFlagValueChangeListener("opt-in", user, ldvalue.Bool(false))
+		defer client.GetFlagTracker().RemoveFlagValueChangeListener(valCh)
+
+		if err := os.WriteFile(filename, []byte("flagValues:\n  opt-in: false\n  unchanged: true\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		triggerReload()
+
+		ev := th.RequireValue(t, changeCh, 2*time.Second)
+		assert.Equal(t, "opt-in", ev.Key)
+		th.AssertNoMoreValues(t, changeCh, timeout)
+
+		valEv := th.RequireValue(t, valCh, 2*time.Second)
+		assert.Equal(t, ldvalue.Bool(true), valEv.OldValue)
+		assert.Equal(t, ldvalue.Bool(false), valEv.NewValue)
 	})
 }
 

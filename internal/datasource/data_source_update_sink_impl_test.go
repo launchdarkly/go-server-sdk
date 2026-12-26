@@ -350,6 +350,31 @@ func TestDataSourceUpdatesImplFlagChangeEvents(t *testing.T) {
 	})
 }
 
+func TestDataSourceUpdatesImplFlagChangeEventsSameVersionContentChange(t *testing.T) {
+	dataSourceUpdateSinkImplTest(func(p dataSourceUpdateSinkImplTestParams) {
+		initial := sharedtest.NewDataSetBuilder().
+			Flags(
+				ldbuilders.NewFlagBuilder("flag1").Version(1).SingleVariation(ldvalue.Bool(true)).Build(),
+				ldbuilders.NewFlagBuilder("flag2").Version(1).SingleVariation(ldvalue.Bool(false)).Build(),
+				ldbuilders.NewFlagBuilder("older-flag").Version(2).SingleVariation(ldvalue.Bool(true)).Build(),
+			)
+		p.dataSourceUpdates.Init(initial.Build())
+
+		ch := p.flagChangeBroadcaster.AddListener()
+
+		reloaded := sharedtest.NewDataSetBuilder().
+			Flags(
+				ldbuilders.NewFlagBuilder("flag1").Version(1).SingleVariation(ldvalue.Bool(false)).Build(),
+				ldbuilders.NewFlagBuilder("flag2").Version(1).SingleVariation(ldvalue.Bool(false)).Build(),
+				ldbuilders.NewFlagBuilder("older-flag").Version(1).SingleVariation(ldvalue.Bool(false)).Build(),
+			)
+		p.dataSourceUpdates.Init(reloaded.Build())
+
+		sharedtest.ExpectFlagChangeEvents(t, ch, "flag1")
+		th.AssertNoMoreValues(t, ch, time.Millisecond*50)
+	})
+}
+
 func TestDataSourceOutageLoggingTimeout(t *testing.T) {
 	t.Run("does not log error if data source recovers before timeout", func(t *testing.T) {
 		dataSourceUpdateSinkImplTest(func(p dataSourceUpdateSinkImplTestParams) {
