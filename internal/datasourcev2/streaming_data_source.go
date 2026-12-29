@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	es "github.com/launchdarkly/eventsource"
@@ -74,30 +73,34 @@ type StreamProcessor struct {
 	loggers                    ldlog.Loggers
 	connectionAttemptStartTime ldtime.UnixMillisecondTime // guarded by connectionAttemptLock
 	connectionAttemptLock      sync.Mutex
-	isClosed                   atomic.Bool
-	halt                       chan struct{}
+	streamReqCtx               context.Context
+	streamReqCancel            context.CancelFunc
 	healthySince               time.Time // guarded by connectionAttemptLock
 	resetInterval              time.Duration
 }
 
 // NewStreamProcessor creates the internal implementation of the streaming data source.
 func NewStreamProcessor(
-	context subsystems.ClientContext,
+	clientContext subsystems.ClientContext,
 	cfg datasource.StreamConfig,
 ) *StreamProcessor {
+	// The first connection can retry indefinitely before subscribe returns a stream.
+	// Give the request and all its retries the same lifetime as the processor.
+	streamReqCtx, streamReqCancel := context.WithCancel(context.Background())
 	sp := &StreamProcessor{
-		headers:       context.GetHTTP().DefaultHeaders,
-		loggers:       context.GetLogging().Loggers,
-		halt:          make(chan struct{}),
-		cfg:           cfg,
-		resetInterval: streamRetryResetInterval,
+		headers:         clientContext.GetHTTP().DefaultHeaders,
+		loggers:         clientContext.GetLogging().Loggers,
+		streamReqCtx:    streamReqCtx,
+		streamReqCancel: streamReqCancel,
+		cfg:             cfg,
+		resetInterval:   streamRetryResetInterval,
 	}
-	if cci, ok := context.(*internal.ClientContextImpl); ok {
+	if cci, ok := clientContext.(*internal.ClientContextImpl); ok {
 		sp.diagnosticsManager = cci.DiagnosticsManager
 	}
-	sp.deserializeOptions = internal.DataKindDeserializeOptions(context)
+	sp.deserializeOptions = internal.DataKindDeserializeOptions(clientContext)
 
-	sp.client = context.GetHTTP().CreateHTTPClient()
+	sp.client = clientContext.GetHTTP().CreateHTTPClient()
 	// Client.Timeout isn't just a connect timeout, it will break the connection if a full response
 	// isn't received within that time (which, with the stream, it never will be), so we must make
 	// sure it's zero and not the usual configured default. What we do want is a *connection* timeout,
@@ -121,7 +124,7 @@ func (sp *StreamProcessor) Fetch(ds subsystems.DataSelector, _ context.Context) 
 func (sp *StreamProcessor) Sync(ds subsystems.DataSelector) <-chan subsystems.DataSynchronizerResult {
 	resultChan := make(chan subsystems.DataSynchronizerResult, 100)
 
-	if sp.isClosed.Load() {
+	if sp.streamReqCtx.Err() != nil {
 		sp.loggers.Warnf("Streaming processor is already closed, not starting streaming")
 		close(resultChan)
 		return resultChan
@@ -191,12 +194,6 @@ func (sp *StreamProcessor) consumeStream(stream *es.Stream, resultChan chan<- su
 		select {
 		case event, ok := <-stream.Events:
 			if !ok {
-				close(resultChan)
-				// COVERAGE: stream.Events is only closed if the EventSource has been closed. However, that
-				// only happens when we have received from sp.halt, in which case we return immediately
-				// after calling stream.Close(), terminating the for loop-- so we should not actually reach
-				// this point. Still, in case the channel is somehow closed unexpectedly, we do want to
-				// terminate the loop.
 				return
 			}
 
@@ -350,7 +347,7 @@ func (sp *StreamProcessor) consumeStream(stream *es.Stream, resultChan chan<- su
 				}
 			}
 
-		case <-sp.halt:
+		case <-sp.streamReqCtx.Done():
 			stream.Close()
 			return
 		}
@@ -358,8 +355,10 @@ func (sp *StreamProcessor) consumeStream(stream *es.Stream, resultChan chan<- su
 }
 
 func (sp *StreamProcessor) subscribe(ds subsystems.DataSelector, resultChan chan<- subsystems.DataSynchronizerResult) {
+	defer close(resultChan)
+
 	path := endpoints.AddPath(sp.cfg.URI, endpoints.StreamingRequestV2Path)
-	req, reqErr := http.NewRequest("GET", path, nil)
+	req, reqErr := http.NewRequestWithContext(sp.streamReqCtx, "GET", path, nil)
 	if reqErr != nil {
 		sp.loggers.Errorf(
 			"Unable to create a stream request; this is not a network problem, most likely a bad base URI: %s",
@@ -374,7 +373,6 @@ func (sp *StreamProcessor) subscribe(ds subsystems.DataSelector, resultChan chan
 			},
 			UnexpectedFailure: true,
 		}
-		close(resultChan)
 		sp.logConnectionResult(false)
 		return
 	}
@@ -487,6 +485,9 @@ func (sp *StreamProcessor) subscribe(ds subsystems.DataSelector, resultChan chan
 		es.StreamOptionLogger(sp.loggers.ForLevel(ldlog.Info)),
 	)
 	if err != nil {
+		if sp.streamReqCtx.Err() != nil {
+			return
+		}
 		sp.logConnectionResult(false)
 
 		resultChan <- subsystems.DataSynchronizerResult{
@@ -498,7 +499,6 @@ func (sp *StreamProcessor) subscribe(ds subsystems.DataSelector, resultChan chan
 			},
 			UnexpectedFailure: true,
 		}
-		close(resultChan)
 
 		return
 	}
@@ -552,9 +552,7 @@ func (sp *StreamProcessor) logConnectionResult(success bool) {
 
 //nolint:revive // no doc comment for standard method
 func (sp *StreamProcessor) Close() error {
-	if swapped := sp.isClosed.CompareAndSwap(false, true); swapped {
-		close(sp.halt)
-	}
+	sp.streamReqCancel()
 	return nil
 }
 

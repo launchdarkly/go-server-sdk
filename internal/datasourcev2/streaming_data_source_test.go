@@ -314,6 +314,46 @@ func TestStreamingProcessorPreClosingShouldShutdownImmediately(t *testing.T) {
 	})
 }
 
+func TestStreamingProcessorCloseCancelsFirstRequest(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		close(started)
+		select {
+		case <-req.Context().Done():
+		case <-release:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+
+	sp := NewStreamProcessor(sharedtest.BasicClientContext(), datasource.StreamConfig{URI: server.URL})
+	defer sp.Close()
+	results := sp.Sync(mocks.NewMockDataSelector(subsystems.NoSelector()))
+	th.AssertChannelClosed(t, started, time.Second, "first request did not start")
+
+	require.NoError(t, sp.Close())
+	th.AssertChannelClosed(t, results, time.Second, "closing during a request should stop subscription without an error")
+}
+
+func TestStreamingProcessorCloseCancelsFirstRetry(t *testing.T) {
+	server := httptest.NewServer(httphelpers.HandlerWithStatus(http.StatusServiceUnavailable))
+	defer server.Close()
+	sp := NewStreamProcessor(sharedtest.BasicClientContext(), datasource.StreamConfig{
+		URI:                   server.URL,
+		InitialReconnectDelay: time.Hour,
+	})
+	defer sp.Close()
+	results := sp.Sync(mocks.NewMockDataSelector(subsystems.NoSelector()))
+	first := th.RequireValue(t, results, time.Second)
+	require.Equal(t, interfaces.DataSourceStateInterrupted, first.State)
+	require.Equal(t, http.StatusServiceUnavailable, first.Error.StatusCode)
+
+	require.NoError(t, sp.Close())
+	th.AssertChannelClosed(t, results, time.Second, "closing should interrupt retry backoff without another result")
+}
+
 func TestStreamingProcessorClosingClosesResultChan(t *testing.T) {
 	ds := mocks.NewMockDataSelector(subsystems.NoSelector())
 	handler, _ := httphelpers.RecordingHandler(httphelpers.HandlerWithStatus(401)) // we don't care about getting valid stream data
