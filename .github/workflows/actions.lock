@@ -30,7 +30,7 @@ workflows:
         - 'actions/setup-go@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'launchdarkly/gh-actions@contract-tests/v1'
-        - 'launchdarkly/gh-actions@notify-workflow-failure/v0.1.0'
+        - 'launchdarkly/gh-actions@notify-workflow-failure/v0.1.1'
     '.github/workflows/release-please.yml':
         - 'googleapis/release-please-action@v5.0.0'
     '.github/workflows/stale.yml': []
@@ -65,9 +65,9 @@ dependencies:
         commit: 'sha1-5adb11fd6953e1bc35d9cf1fc1b4374c464e3a8b'
         owner_id: 8039656
         repo_id: 622026187
-    'launchdarkly/gh-actions@notify-workflow-failure/v0.1.0':
-        ref: 'notify-workflow-failure/v0.1.0'
-        commit: 'sha1-a583a4e1224fff0072979dfd5157a14f94f4ced2'
+    'launchdarkly/gh-actions@notify-workflow-failure/v0.1.1':
+        ref: 'notify-workflow-failure/v0.1.1'
+        commit: 'sha1-1f42291c6f53c1c8494a5b05e2791724e59bf7ed'
         owner_id: 8039656
         repo_id: 622026187
         uses:

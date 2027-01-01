@@ -97,7 +97,7 @@ jobs:
     # skipped because go-versions failed.
     if: ${{ always() && needs.nightly-contract-tests.result != 'success' }}
     steps:
-      - uses: launchdarkly/gh-actions/actions/notify-workflow-failure@notify-workflow-failure/v0.1.0
+      - uses: launchdarkly/gh-actions/actions/notify-workflow-failure@notify-workflow-failure/v0.1.1
         with:
           token: ${{ secrets.SLACK_APP_TOKEN }}
           channel: "#sdks-go"
